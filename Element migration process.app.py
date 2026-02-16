@@ -10,32 +10,31 @@ import matplotlib
 import os
 import platform
 
-
 # ===================== 全局配置 =====================
 # 深度优化跨平台字体配置（解决中文显示问题）
 def setup_chinese_font():
     """跨平台中文字体配置，自动检测可用字体"""
     # 先清空字体缓存
     matplotlib.rcParams.update(matplotlib.rcParamsDefault)
-
+    
     # Windows/Linux/macOS 字体优先级
     font_paths = {
         'Windows': ['SimHei', 'Microsoft YaHei', 'FangSong'],
         'Linux': ['WenQuanYi Micro Hei', 'DejaVu Sans'],
         'Darwin': ['PingFang SC', 'Heiti TC', 'Arial Unicode MS']
     }
-
+    
     # 检测系统类型
     system = platform.system()
     candidate_fonts = font_paths.get(system, ['DejaVu Sans'])
-
+    
     # 检测可用字体
     available_fonts = [f for f in candidate_fonts if f in plt.rcParams['font.sans-serif']]
     if available_fonts:
         plt.rcParams["font.family"] = available_fonts
     else:
         plt.rcParams["font.family"] = ['DejaVu Sans']
-
+    
     # 基础配置
     plt.rcParams["font.size"] = 11
     plt.rcParams["axes.unicode_minus"] = False  # 解决负号显示
@@ -43,7 +42,6 @@ def setup_chinese_font():
     plt.rcParams["savefig.dpi"] = 150
     plt.rcParams["figure.facecolor"] = "white"
     plt.rcParams["axes.facecolor"] = "white"
-
 
 # 初始化字体配置
 setup_chinese_font()
@@ -53,7 +51,6 @@ st.set_page_config(
     page_icon="🌍",
     layout="wide"
 )
-
 
 # ===================== 1. 数值模拟核心模块 =====================
 class NumericalSimulation:
@@ -139,7 +136,6 @@ class NumericalSimulation:
         self.time = 0.0
         self.water_mobility = 1.0  # 重置水流动性
 
-
 # ===================== 2. 场景预设与自定义模块 =====================
 class SceneManager:
     """管理内置场景与自定义场景"""
@@ -196,7 +192,6 @@ class SceneManager:
         self.scenes[name] = params
         return self.scenes[name]
 
-
 # ===================== 3. 结果可视化与分析模块 =====================
 class ResultVisualization:
     """结果可视化与分析工具（修复导出数据格式错误）"""
@@ -244,7 +239,7 @@ class ResultVisualization:
         ax.set_ylabel('Spatial Coordinate Y', fontsize=12)
         ax.tick_params(axis='both', labelsize=10)
         plt.tight_layout()
-
+        
         return fig
 
     def plot_time_series(self, time_points: List[float], concentrations: List[float],
@@ -252,7 +247,7 @@ class ResultVisualization:
         """绘制浓度随时间变化曲线"""
         setup_chinese_font()
         fig, ax = plt.subplots(figsize=(10, 4), dpi=150, facecolor="white")
-
+        
         ax.plot(time_points, concentrations, 'b-', linewidth=2, alpha=0.8)
         ax.set_xlabel('Time', fontsize=12)
         ax.set_ylabel('Average Concentration (ppm)', fontsize=12)
@@ -260,7 +255,7 @@ class ResultVisualization:
         ax.grid(True, alpha=0.3, linestyle='--')
         ax.tick_params(axis='both', labelsize=10)
         plt.tight_layout()
-
+        
         return fig
 
     def calculate_enrichment_factor(self, initial_concentration: float) -> float:
@@ -279,7 +274,7 @@ class ResultVisualization:
         except ImportError:
             st.error("缺少Excel依赖：请在终端执行 pip install openpyxl")
             return b""
-
+        
         # 构建数据
         x_coords, y_coords, concs = [], [], []
         nx, ny = self.simulation.domain_size
@@ -288,13 +283,13 @@ class ResultVisualization:
                 x_coords.append(i)
                 y_coords.append(j)
                 concs.append(float(self.simulation.concentration[i, j]))
-
+        
         df = pd.DataFrame({
             'X坐标': x_coords,
             'Y坐标': y_coords,
             '浓度(ppm)': concs
         })
-
+        
         # 核心修复：确保返回纯bytes，而非BytesIO对象
         output = BytesIO()
         try:
@@ -312,7 +307,7 @@ class ResultVisualization:
         """修复VTK导出格式：返回纯字符串（彻底解决Invalid binary data format错误）"""
         nx, ny = self.simulation.domain_size
         n_points = nx * ny
-
+        
         # 构建VTK内容（纯字符串）
         vtk_content = f"""# vtk DataFile Version 3.0
 Geochemical Element Migration Simulation
@@ -329,9 +324,8 @@ LOOKUP_TABLE default
         for j in range(ny):
             for i in range(nx):
                 vtk_content += f"{self.simulation.concentration[i, j]:.6f}\n"
-
+        
         return vtk_content  # 直接返回纯字符串
-
 
 # ===================== 4. 教学管理模块（保留） =====================
 class TeachingManagement:
@@ -398,7 +392,6 @@ class TeachingManagement:
             "提交记录数": len(submissions)
         }
 
-
 # ===================== 5. 会话状态初始化（核心修复） =====================
 def init_session_state():
     """安全初始化所有会话状态，避免未定义错误"""
@@ -434,7 +427,6 @@ def init_session_state():
     if "selected_scene_key" not in st.session_state:
         st.session_state.selected_scene_key = "au_hydrothermal"
 
-
 # ===================== 6. 主界面逻辑（全容错修复） =====================
 def main():
     # 优先初始化会话状态
@@ -453,21 +445,15 @@ def main():
             "au_hydrothermal": "热液蚀变Au富集",
             "li_weathering": "风化淋滤Li流失"
         }
-        # 修复：先获取所有场景key的列表，避免index查找失败
-        scene_keys = list(scene_options.keys())
-        # 确保selected_scene_key在scene_keys中，防止初始化值异常
-        if st.session_state.selected_scene_key not in scene_keys:
-            st.session_state.selected_scene_key = scene_keys[0]
-        # 修复：使用场景key的索引，确保直接加载场景二时index正确
         st.session_state.selected_scene_key = st.selectbox(
             "选择预设场景",
-            options=scene_keys,
+            options=list(scene_options.keys()),
             format_func=lambda x: scene_options[x],
-            index=scene_keys.index(st.session_state.selected_scene_key)
+            index=list(scene_options.keys()).index(st.session_state.selected_scene_key)
         )
         selected_scene_key = st.session_state.selected_scene_key
 
-        # 2. 加载场景（容错处理 + 核心修复：直接加载场景二时正确初始化）
+        # 2. 加载场景（容错处理）
         if st.button("加载场景", type="primary"):
             try:
                 scene_data = st.session_state.scene_manager.get_scene(selected_scene_key)
@@ -478,15 +464,12 @@ def main():
                     # 重置模拟对象
                     sim = st.session_state.sim
                     sim.reset_concentration()
-                    # 修复：使用场景专属的初始浓度，不再用固定默认值
-                    initial_c = scene_data.get("initial_concentration",
-                                               50.0 if selected_scene_key == "li_weathering" else 0.01)
+                    initial_c = scene_data.get("initial_concentration", 0.01)
                     sim.concentration = np.full(sim.domain_size, initial_c)
                     # 中心点高浓度
                     center_x, center_y = sim.domain_size[0] // 2, sim.domain_size[1] // 2
                     sim.concentration[center_x - 5:center_x + 5, center_y - 5:center_y + 5] = initial_c * 10
-                    # 修复：使用场景专属的dt，确保场景二的时间步长正确
-                    sim.dt = scene_data.get("dt", 100.0 if selected_scene_key == "li_weathering" else 1.0)
+                    sim.dt = scene_data.get("dt", 1.0)
                     st.session_state.sim_results = {}
                     st.success(f"成功加载：{scene_data.get('name', '未知场景')}")
             except Exception as e:
@@ -509,7 +492,7 @@ def main():
                 value=default_temp,
                 step=10
             )
-
+            
             # PH值（Li场景0-12，容错）
             ph_range = current_scene.get("ph_range", (0.0, 12.0))
             default_ph = 5.0 if selected_scene_key == "au_hydrothermal" else 7.0
@@ -529,12 +512,12 @@ def main():
                 eh_range = current_scene.get("eh_range", (-200, 400))
                 sulfur_range = current_scene.get("sulfur_content_range", (0.01, 1.0))
                 chlorine_range = current_scene.get("chlorine_content_range", (0.1, 10.0))
-
+                
                 pressure = st.slider("压力 (MPa)", pressure_range[0], pressure_range[1], 200, 10)
                 eh = st.slider("氧化还原电位 (mV)", eh_range[0], eh_range[1], 100)
                 sulfur_content = st.slider("硫含量 (wt%)", sulfur_range[0], sulfur_range[1], 0.5, 0.01)
                 chlorine_content = st.slider("氯含量 (wt%)", chlorine_range[0], chlorine_range[1], 5.0, 0.1)
-
+                
                 additional_params = {
                     "pressure": pressure,
                     "eh": eh,
@@ -645,8 +628,7 @@ def main():
         sim_results = st.session_state.sim_results
         # 即使无模拟结果，也显示基础信息，避免空白
         if not sim_results:
-            st.info(
-                f"已加载【{st.session_state.current_scene.get('name', '未知场景')}】场景，请点击左侧「运行模拟」按钮生成结果")
+            st.info(f"已加载【{st.session_state.current_scene.get('name', '未知场景')}】场景，请点击左侧「运行模拟」按钮生成结果")
         else:
             # 核心指标（适配Li场景的流失系数展示）
             col1, col2, col3, col4 = st.columns(4)
@@ -659,7 +641,7 @@ def main():
                 max_c = sim_results.get("max_concentration", 0.0)
                 st.metric("最高浓度", f"{max_c:.4f} ppm")
             with col4:
-                # 修复：场景名称显示
+                # 第1处修改：强制使用当前选中场景的名称（核心修复点）
                 st.metric("场景名称", scene_options[selected_scene_key])
 
             # Li场景额外显示水流动性（强制显示，避免缺失）
@@ -693,13 +675,13 @@ def main():
             # 数据导出（彻底修复Invalid binary data format错误 + 修复文件名）
             st.subheader("💾 数据导出")
             col_excel, col_vtk = st.columns(2)
-
+            
             with col_excel:
                 try:
                     vis = ResultVisualization(st.session_state.sim)
                     excel_bytes = vis.export_excel()  # 返回纯bytes
                     if excel_bytes:
-                        # 修复：导出文件名
+                        # 第2处修改：导出文件名使用当前选中场景的名称（核心修复点）
                         scene_name = scene_options[selected_scene_key].replace(" ", "_")
                         st.download_button(
                             label="导出Excel数据",
@@ -712,13 +694,13 @@ def main():
                         st.warning("Excel数据生成失败")
                 except Exception as e:
                     st.error(f"Excel导出出错：{str(e)}")
-
+            
             with col_vtk:
                 try:
                     vis = ResultVisualization(st.session_state.sim)
                     vtk_str = vis.export_vtk()  # 返回纯字符串
                     if vtk_str:
-                        # 修复：导出文件名
+                        # 第2处修改：导出文件名使用当前选中场景的名称（核心修复点）
                         scene_name = scene_options[selected_scene_key].replace(" ", "_")
                         st.download_button(
                             label="导出VTK数据",
@@ -731,7 +713,6 @@ def main():
                         st.warning("VTK数据生成失败")
                 except Exception as e:
                     st.error(f"VTK导出出错：{str(e)}")
-
 
 # ===================== 运行程序（全局容错） =====================
 if __name__ == "__main__":
