@@ -538,7 +538,7 @@ def main():
                 additional_params = {"water_mobility": water_mobility}
 
             # 模拟时间步长（容错）
-            default_steps = 5000 if selected_scene_key == "au_hydrothermal" else 100
+            default_steps = 5000 if selected_scene_key == "au_hydrothermal" else 5000
             time_steps = st.slider(
                 "模拟时间步长",
                 min_value=100,
