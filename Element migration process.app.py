@@ -317,76 +317,124 @@ class ResultVisualization:
     def plot_contour(
         self, title: str = "浓度等值线图", scene_key: str = "au_hydrothermal"
     ) -> plt.Figure:
-        """按地质过程分别绘图：Au显示通道—蚀变晕分带，Li显示垂向淋滤分带。"""
+        """仅优化浓度场的显示；不修改模拟浓度数据或数值模型。"""
+        from matplotlib.colors import PowerNorm
+
         setup_chinese_font()
         field = np.asarray(self.simulation.concentration, dtype=float)
+        if field.ndim != 2 or not np.isfinite(field).all():
+            raise ValueError("浓度场必须是有限值组成的二维数组。")
+
         ny, nx = field.shape
-        fig, ax = plt.subplots(figsize=(10, 7), dpi=160, facecolor="white")
+        # 对原始网格做显示级双线性插值，仅提高绘图分辨率，不参与任何模拟计算。
+        # 这样可以消除网格块状感，同时完整保留原始网格节点上的浓度值。
+        display_factor = 4
+        x_old = np.arange(nx, dtype=float)
+        y_old = np.arange(ny, dtype=float)
+        x_fine = np.linspace(0, nx - 1, max(nx * display_factor, 2))
+        y_fine = np.linspace(0, ny - 1, max(ny * display_factor, 2))
+        interp_x = np.vstack([np.interp(x_fine, x_old, row) for row in field])
+        display_field = np.vstack([
+            np.interp(y_fine, y_old, interp_x[:, j])
+            for j in range(interp_x.shape[1])
+        ]).T
+
+        fig, ax = plt.subplots(figsize=(9.2, 6.8), dpi=180, facecolor="white")
+        ax.set_facecolor("#F7F8FA")
+
+        vmin = float(np.nanmin(field))
+        vmax = float(np.nanmax(field))
+        if np.isclose(vmax, vmin):
+            vmax = vmin + max(abs(vmin) * 1e-6, 1e-9)
 
         if scene_key == "au_hydrothermal":
-            cmap = "magma"
-            vmin = max(0.0, float(np.nanmin(field)))
-            vmax = float(np.nanmax(field))
-            if np.isclose(vmax, vmin):
-                vmax = vmin + max(abs(vmin) * 1e-6, 1e-9)
-            levels = np.linspace(vmin, vmax, 28)
-            cf = ax.contourf(field, levels=levels, cmap=cmap, extend="max")
-            if vmax > vmin:
-                ax.contour(field, levels=levels[::3], colors="white", linewidths=0.65, alpha=0.75)
+            # 连续色带 + 温和非线性归一化，提升低浓度蚀变晕的可辨识度。
+            levels = np.linspace(vmin, vmax, 36)
+            norm = PowerNorm(gamma=0.78, vmin=vmin, vmax=vmax)
+            cf = ax.contourf(
+                x_fine, y_fine, display_field, levels=levels,
+                cmap="viridis", norm=norm, extend="both", antialiased=True
+            )
 
-            # 叠加概念性构造/蚀变分带：中央窄通道与外围蚀变晕。
-            yy, xx = np.indices(field.shape)
+            # 仅保留少量柔和等值线，避免原图密集彩色条纹的视觉干扰。
+            line_levels = np.linspace(vmin + 0.16 * (vmax-vmin),
+                                      vmax - 0.10 * (vmax-vmin), 7)
+            if np.ptp(display_field) > 0:
+                ax.contour(x_fine, y_fine, display_field, levels=line_levels,
+                           colors="#F4F1E8", linewidths=0.55, alpha=0.62)
+
             cx = (nx - 1) / 2.0
-            channel_mask = np.exp(-((xx - cx) ** 2) / (2.0 * 2.2 ** 2))
-            halo_mask = np.exp(-((xx - cx) ** 2) / (2.0 * 7.0 ** 2))
-            ax.contour(channel_mask, levels=[0.35], colors="#00FFFF", linewidths=1.8, linestyles="-")
-            ax.contour(halo_mask, levels=[0.35], colors="white", linewidths=1.3, linestyles="--")
-            ax.axvline(cx, color="#00FFFF", linewidth=1.0, linestyle=":", alpha=0.9)
-            ax.text(0.02, 0.97, "中央：热液通道 / Au沉淀区", transform=ax.transAxes,
-                    ha="left", va="top", color="white", fontsize=9,
-                    bbox={"facecolor": "black", "alpha": 0.55, "pad": 4})
-            ax.text(0.02, 0.03, "外围：围岩蚀变晕（概念性分带）", transform=ax.transAxes,
-                    ha="left", va="bottom", color="white", fontsize=9,
-                    bbox={"facecolor": "black", "alpha": 0.55, "pad": 4})
-            cbar = fig.colorbar(cf, ax=ax, shrink=0.88, pad=0.03)
-            cbar.set_label("Au浓度（模型浓度单位）")
-            ax.set_xlabel("水平距离 X（网格）")
-            ax.set_ylabel("垂向距离 Y（网格）")
+            # 通道边界与蚀变晕边界用简洁竖向标识表达，不再叠加密集遮罩等值线。
+            ax.axvline(cx, color="#FDE725", linewidth=1.25,
+                       linestyle=(0, (2, 2)), alpha=0.95, zorder=5)
+            for x_boundary in (cx - 4.5, cx + 4.5):
+                ax.axvline(x_boundary, color="white", linewidth=0.9,
+                           linestyle="--", alpha=0.75, zorder=5)
+
+            ax.text(0.025, 0.965, "中央热液通道 / Au沉淀区",
+                    transform=ax.transAxes, ha="left", va="top",
+                    color="white", fontsize=9,
+                    bbox={"facecolor": "#17212B", "edgecolor": "none",
+                          "alpha": 0.72, "boxstyle": "round,pad=0.35"})
+            ax.text(0.025, 0.035, "两侧围岩蚀变晕",
+                    transform=ax.transAxes, ha="left", va="bottom",
+                    color="white", fontsize=9,
+                    bbox={"facecolor": "#17212B", "edgecolor": "none",
+                          "alpha": 0.65, "boxstyle": "round,pad=0.35"})
+            cbar = fig.colorbar(cf, ax=ax, shrink=0.90, pad=0.025)
+            cbar.set_label("Au浓度（模型浓度单位）", labelpad=9)
+            ax.set_xlabel("水平距离 X（网格）", labelpad=7)
+            ax.set_ylabel("垂向距离 Y（网格）", labelpad=7)
             ax.set_aspect("equal")
 
         else:
-            cmap = "YlGnBu"
-            vmin = max(0.0, float(np.nanmin(field)))
-            vmax = float(np.nanmax(field))
-            if np.isclose(vmax, vmin):
-                vmax = vmin + max(abs(vmin) * 1e-6, 1e-9)
-            levels = np.linspace(vmin, vmax, 28)
-            cf = ax.contourf(field, levels=levels, cmap=cmap, extend="both")
-            ax.contour(field, levels=levels[::3], colors="#17324D", linewidths=0.55, alpha=0.65)
+            # Li保留地表低值—深部高值结构；色彩与线条只作用于显示层。
+            levels = np.linspace(vmin, vmax, 34)
+            norm = PowerNorm(gamma=0.82, vmin=vmin, vmax=vmax)
+            cf = ax.contourf(
+                x_fine, y_fine, display_field, levels=levels,
+                cmap="viridis", norm=norm, extend="both", antialiased=True
+            )
 
-            # Li场景以图件上方为地表，显示淋滤带及向下减弱的影响范围。
-            ax.axhspan(-0.5, min(9.5, ny - 0.5), facecolor="#F4D35E", alpha=0.13,
-                       edgecolor="#D97706", linewidth=1.0)
-            for depth_line in (5, 10, 20):
-                if depth_line < ny:
-                    ax.axhline(depth_line - 0.5, color="#D97706" if depth_line == 10 else "white",
-                               linewidth=1.0, linestyle="--", alpha=0.8)
-            ax.text(0.02, 0.97, "地表强淋滤带", transform=ax.transAxes,
-                    ha="left", va="top", color="#5B3A00", fontsize=9,
-                    bbox={"facecolor": "#FFF4CC", "alpha": 0.9, "pad": 4})
-            ax.text(0.02, 0.03, "向下：淋滤影响逐渐减弱，Li相对保留", transform=ax.transAxes,
-                    ha="left", va="bottom", color="#17324D", fontsize=9,
-                    bbox={"facecolor": "white", "alpha": 0.8, "pad": 4})
-            cbar = fig.colorbar(cf, ax=ax, shrink=0.88, pad=0.03)
-            cbar.set_label("Li浓度（ppm）")
-            ax.set_xlabel("水平距离 X（网格）")
-            ax.set_ylabel("深度方向 Y（网格；地表在上）")
+            # 减少等值线数量并降低对比度；若模型本身为一维垂向梯度，
+            # 等值线仍会保持水平，不人为添加扰动以免造成虚假的空间信息。
+            line_levels = np.linspace(vmin + 0.18 * (vmax-vmin),
+                                      vmax - 0.12 * (vmax-vmin), 6)
+            if np.ptp(display_field) > 0:
+                ax.contour(x_fine, y_fine, display_field, levels=line_levels,
+                           colors="#24445A", linewidths=0.55, alpha=0.42)
+
+            # 地表淋滤带以浅色透明背景和细边界提示，不遮挡浓度色彩。
+            leach_depth = min(9.5, ny - 0.5)
+            ax.axhspan(-0.5, leach_depth, facecolor="#F6D77A", alpha=0.10,
+                       edgecolor="#D49A36", linewidth=0.9, zorder=3)
+            ax.axhline(min(9.5, ny - 0.5), color="#D49A36",
+                       linewidth=0.9, linestyle=(0, (4, 3)), alpha=0.85)
+
+            ax.text(0.025, 0.965, "地表强淋滤带",
+                    transform=ax.transAxes, ha="left", va="top",
+                    color="#654A16", fontsize=9,
+                    bbox={"facecolor": "#FFF7DF", "edgecolor": "#D8B45C",
+                          "alpha": 0.92, "boxstyle": "round,pad=0.35"})
+            ax.text(0.025, 0.035, "向下：淋滤影响逐渐减弱，Li相对保留",
+                    transform=ax.transAxes, ha="left", va="bottom",
+                    color="#173B50", fontsize=9,
+                    bbox={"facecolor": "white", "edgecolor": "none",
+                          "alpha": 0.82, "boxstyle": "round,pad=0.35"})
+            cbar = fig.colorbar(cf, ax=ax, shrink=0.90, pad=0.025)
+            cbar.set_label("Li浓度（ppm）", labelpad=9)
+            ax.set_xlabel("水平距离 X（网格）", labelpad=7)
+            ax.set_ylabel("深度方向 Y（网格；地表在上）", labelpad=7)
             ax.set_ylim(ny - 0.5, -0.5)
             ax.set_aspect("equal")
 
-        ax.set_title(title, fontsize=14, pad=12)
+        ax.set_title(title, fontsize=14, pad=13, weight="medium")
         ax.set_xlim(-0.5, nx - 0.5)
         ax.grid(False)
+        for spine in ax.spines.values():
+            spine.set_color("#AAB4BE")
+            spine.set_linewidth(0.8)
+        ax.tick_params(axis="both", colors="#344454", labelsize=9, direction="out")
         fig.tight_layout()
         return fig
 
