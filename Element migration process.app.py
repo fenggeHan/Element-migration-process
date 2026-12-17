@@ -92,8 +92,8 @@ st.set_page_config(
 class NumericalSimulation:
     """二维元素浓度场模拟。
 
-    Au：显式扩散—一阶反应模型，保留原有周期边界处理。
-    Li：隐式扩散—一阶反应/淋滤损失模型，采用无通量边界和向量化 Jacobi 迭代。
+    Au：显式扩散—一阶反应—局部热液沉淀源项模型。
+    Li：隐式扩散—一阶反应/空间非均一淋滤损失模型，采用无通量边界和向量化 Jacobi 迭代。
 
     注意：Li 模型中的 mobility_rate 是现阶段的经验性一阶损失参数，
     并非由水流速度、孔隙度、渗透率或矿物溶解实验反演得到的真实淋滤动力学参数。
@@ -268,7 +268,7 @@ class SceneManager:
         self.scenes: Dict[str, Dict] = {
             "au_hydrothermal": {
                 "name": "热液蚀变Au富集",
-                "initial_concentration": 0.01,
+                "initial_concentration": 0.002,
                 "temperature_range": (0, 1000),
                 "ph_range": (2.0, 8.0),
                 "pressure_range": (10, 1000),
@@ -317,62 +317,76 @@ class ResultVisualization:
     def plot_contour(
         self, title: str = "浓度等值线图", scene_key: str = "au_hydrothermal"
     ) -> plt.Figure:
-        """绘制当前浓度场；近似均匀时不人为制造虚假等值线梯度。"""
+        """按地质过程分别绘图：Au显示通道—蚀变晕分带，Li显示垂向淋滤分带。"""
         setup_chinese_font()
         field = np.asarray(self.simulation.concentration, dtype=float)
-        fig, ax = plt.subplots(figsize=(9, 7), dpi=150, facecolor="white")
+        ny, nx = field.shape
+        fig, ax = plt.subplots(figsize=(10, 7), dpi=160, facecolor="white")
 
-        min_c = float(np.min(field))
-        max_c = float(np.max(field))
-        span = max_c - min_c
+        if scene_key == "au_hydrothermal":
+            cmap = "magma"
+            vmin = max(0.0, float(np.nanmin(field)))
+            vmax = float(np.nanmax(field))
+            if np.isclose(vmax, vmin):
+                vmax = vmin + max(abs(vmin) * 1e-6, 1e-9)
+            levels = np.linspace(vmin, vmax, 28)
+            cf = ax.contourf(field, levels=levels, cmap=cmap, extend="max")
+            if vmax > vmin:
+                ax.contour(field, levels=levels[::3], colors="white", linewidths=0.65, alpha=0.75)
 
-        if np.isclose(span, 0.0, rtol=1e-10, atol=1e-12):
-            # 常数场用图像显示，色标范围仅用于避免 vmin == vmax。
-            epsilon = max(abs(min_c) * 1e-6, 1e-9)
-            image = ax.imshow(
-                field,
-                origin="lower",
-                cmap="magma" if scene_key == "au_hydrothermal" else "YlGnBu",
-                vmin=min_c - epsilon,
-                vmax=max_c + epsilon,
-                aspect="auto",
-            )
-            fig.colorbar(image, ax=ax, label="浓度（ppm）", shrink=0.85)
-            ax.text(
-                0.5, 0.96, f"浓度近似均一：{min_c:.6g} ppm",
-                transform=ax.transAxes, ha="center", va="top",
-                color="white", fontsize=10,
-                bbox={"facecolor": "black", "alpha": 0.45, "pad": 4},
-            )
+            # 叠加概念性构造/蚀变分带：中央窄通道与外围蚀变晕。
+            yy, xx = np.indices(field.shape)
+            cx = (nx - 1) / 2.0
+            channel_mask = np.exp(-((xx - cx) ** 2) / (2.0 * 2.2 ** 2))
+            halo_mask = np.exp(-((xx - cx) ** 2) / (2.0 * 7.0 ** 2))
+            ax.contour(channel_mask, levels=[0.35], colors="#00FFFF", linewidths=1.8, linestyles="-")
+            ax.contour(halo_mask, levels=[0.35], colors="white", linewidths=1.3, linestyles="--")
+            ax.axvline(cx, color="#00FFFF", linewidth=1.0, linestyle=":", alpha=0.9)
+            ax.text(0.02, 0.97, "中央：热液通道 / Au沉淀区", transform=ax.transAxes,
+                    ha="left", va="top", color="white", fontsize=9,
+                    bbox={"facecolor": "black", "alpha": 0.55, "pad": 4})
+            ax.text(0.02, 0.03, "外围：围岩蚀变晕（概念性分带）", transform=ax.transAxes,
+                    ha="left", va="bottom", color="white", fontsize=9,
+                    bbox={"facecolor": "black", "alpha": 0.55, "pad": 4})
+            cbar = fig.colorbar(cf, ax=ax, shrink=0.88, pad=0.03)
+            cbar.set_label("Au浓度（模型浓度单位）")
+            ax.set_xlabel("水平距离 X（网格）")
+            ax.set_ylabel("垂向距离 Y（网格）")
+            ax.set_aspect("equal")
+
         else:
-            # 使用场景专属色带；等值线仍由真实浓度值决定，不人为改变数据。
-            levels = np.linspace(min_c, max_c, 24)
-            cmap = "magma" if scene_key == "au_hydrothermal" else "YlGnBu"
-            contour = ax.contourf(
-                field, levels=levels, cmap=cmap, extend="neither"
-            )
-            line_levels = levels[1:-1:2]
-            if len(line_levels):
-                ax.contour(
-                    field, levels=line_levels, colors="black" if scene_key == "au_hydrothermal" else "white",
-                    linewidths=0.55, alpha=0.65
-                )
-            fig.colorbar(contour, ax=ax, label="浓度（ppm）", shrink=0.85)
+            cmap = "YlGnBu"
+            vmin = max(0.0, float(np.nanmin(field)))
+            vmax = float(np.nanmax(field))
+            if np.isclose(vmax, vmin):
+                vmax = vmin + max(abs(vmin) * 1e-6, 1e-9)
+            levels = np.linspace(vmin, vmax, 28)
+            cf = ax.contourf(field, levels=levels, cmap=cmap, extend="both")
+            ax.contour(field, levels=levels[::3], colors="#17324D", linewidths=0.55, alpha=0.65)
 
-        ax.set_title(title, fontsize=14)
-        ax.set_xlabel("空间坐标 X（网格）")
-        ax.set_ylabel("空间坐标 Y（网格）")
-        ax.set_xlim(-0.5, field.shape[1] - 0.5)
-        ax.set_ylim(-0.5, field.shape[0] - 0.5)
-        ax.set_aspect("equal")
-        if scene_key == "li_weathering":
-            ax.text(0.02, 0.02, "地表淋滤影响区位于图件上方（Y较小）",
-                    transform=ax.transAxes, ha="left", va="bottom", fontsize=9,
-                    bbox={"facecolor": "white", "alpha": 0.75, "edgecolor": "none"})
-        else:
-            ax.text(0.02, 0.02, "中心热液通道附近为Au沉淀源区",
-                    transform=ax.transAxes, ha="left", va="bottom", fontsize=9,
-                    bbox={"facecolor": "white", "alpha": 0.75, "edgecolor": "none"})
+            # Li场景以图件上方为地表，显示淋滤带及向下减弱的影响范围。
+            ax.axhspan(-0.5, min(9.5, ny - 0.5), facecolor="#F4D35E", alpha=0.13,
+                       edgecolor="#D97706", linewidth=1.0)
+            for depth_line in (5, 10, 20):
+                if depth_line < ny:
+                    ax.axhline(depth_line - 0.5, color="#D97706" if depth_line == 10 else "white",
+                               linewidth=1.0, linestyle="--", alpha=0.8)
+            ax.text(0.02, 0.97, "地表强淋滤带", transform=ax.transAxes,
+                    ha="left", va="top", color="#5B3A00", fontsize=9,
+                    bbox={"facecolor": "#FFF4CC", "alpha": 0.9, "pad": 4})
+            ax.text(0.02, 0.03, "向下：淋滤影响逐渐减弱，Li相对保留", transform=ax.transAxes,
+                    ha="left", va="bottom", color="#17324D", fontsize=9,
+                    bbox={"facecolor": "white", "alpha": 0.8, "pad": 4})
+            cbar = fig.colorbar(cf, ax=ax, shrink=0.88, pad=0.03)
+            cbar.set_label("Li浓度（ppm）")
+            ax.set_xlabel("水平距离 X（网格）")
+            ax.set_ylabel("深度方向 Y（网格；地表在上）")
+            ax.set_ylim(ny - 0.5, -0.5)
+            ax.set_aspect("equal")
+
+        ax.set_title(title, fontsize=14, pad=12)
+        ax.set_xlim(-0.5, nx - 0.5)
+        ax.grid(False)
         fig.tight_layout()
         return fig
 
@@ -658,13 +672,24 @@ def main():
                     sim.reset_concentration()
 
                     initial_c = float(scene_data.get("initial_concentration", 0.01))
-                    sim.concentration = np.full(
-                        sim.domain_size, initial_c, dtype=float
-                    )
+                    ny, nx = sim.domain_size
+                    yy, xx = np.indices(sim.domain_size)
 
-                    # 保留原始设定：中心 10×10 网格为背景浓度的 10 倍。
-                    cx, cy = sim.domain_size[0] // 2, sim.domain_size[1] // 2
-                    sim.concentration[cx - 5:cx + 5, cy - 5:cy + 5] = initial_c * 10.0
+                    if selected_scene_key == "au_hydrothermal":
+                        # Au：构造为贯穿剖面的中央热液通道及两侧蚀变晕，
+                        # 不再使用与Li相同的中心方形高值块。
+                        cx = (nx - 1) / 2.0
+                        channel = np.exp(-((xx - cx) ** 2) / (2.0 * 2.0 ** 2))
+                        alteration_halo = np.exp(-((xx - cx) ** 2) / (2.0 * 7.0 ** 2))
+                        sim.concentration = (
+                            initial_c
+                            + 0.060 * channel
+                            + 0.012 * alteration_halo
+                        )
+                    else:
+                        # Li：初始风化剖面设为均一背景浓度；模拟后由地表强、
+                        # 深部弱的空间淋滤损失形成垂向分带。
+                        sim.concentration = np.full(sim.domain_size, initial_c, dtype=float)
 
                     sim.dt = float(scene_data.get("dt", 1.0))
                     st.session_state.current_scene = scene_data
@@ -807,11 +832,12 @@ def main():
                     li_mobility_field = None
                     if loaded_key == "au_hydrothermal":
                         yy, xx = np.indices(sim.domain_size)
-                        cx, cy = sim.domain_size[0] / 2.0, sim.domain_size[1] / 2.0
-                        sigma = 5.0
-                        gaussian = np.exp(-((xx - cy) ** 2 + (yy - cx) ** 2) / (2.0 * sigma ** 2))
-                        au_source_field = float(scene["initial_concentration"]) * 1.0e-3 * gaussian
+                        cx = (sim.domain_size[1] - 1) / 2.0
+                        # 热液沉淀源项沿中央通道分布，形成带状而非点状源区。
+                        channel_source = np.exp(-((xx - cx) ** 2) / (2.0 * 2.2 ** 2))
+                        au_source_field = 1.0e-5 * channel_source
                     elif loaded_key == "li_weathering":
+                        # y=0为地表；淋滤损失随深度指数衰减。
                         depth = np.arange(sim.domain_size[0], dtype=float)[:, None]
                         surface_profile = np.exp(-depth / 10.0)
                         li_mobility_field = (params["water_mobility"] * 1.0e-5) * np.broadcast_to(
@@ -877,6 +903,8 @@ def main():
                         "water_mobility": params.get("water_mobility", 1.0),
                         "max_concentration": float(np.max(sim.concentration)),
                         "min_concentration": float(np.min(sim.concentration)),
+                        "spatial_std": float(np.std(sim.concentration)),
+                        "initial_max_concentration": float(np.max(initial_field)),
                     }
                     st.success("模拟完成！结果已更新。")
 
@@ -1019,9 +1047,9 @@ st.markdown(
 4. 可导出 Excel 浓度数据或 VTK 网格数据。
 
 **模型适用范围说明：**
-- Au 场景采用二维显式扩散—一阶反应简化模型。
-- Li 场景采用二维隐式扩散—一阶损失简化模型；水流动性通过经验性损失速率体现。
-- 当前版本没有显式求解地下水对流、孔隙介质弥散、矿物溶解/沉淀动力学及真实开放边界通量。
+- Au 场景采用二维显式扩散—一阶反应—中央热液通道沉淀源项简化模型；通道和蚀变晕为概念性空间分带。
+- Li 场景采用二维隐式扩散—一阶损失简化模型；地表淋滤强度随深度衰减，水流动性通过经验性损失速率体现。
+- 当前版本没有显式求解热液流体对流、地下水对流—弥散、矿物溶解/沉淀动力学及真实开放边界通量。
   因此，结果适合教学演示简化的浓度场演化，不应直接解释为真实矿床尺度的定量预测。
 """
 )
