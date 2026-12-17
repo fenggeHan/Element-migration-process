@@ -10,21 +10,67 @@ from typing import Dict, List, Tuple
 
 # ===================== 全局配置 =====================
 def setup_chinese_font():
-    """跨平台中文字体配置。使用 Matplotlib 字体管理器检测已安装字体。"""
+    """尽可能自动加载系统中文字体，避免 Matplotlib 中文显示为方框。"""
     from matplotlib import font_manager
+    from pathlib import Path
 
     system = platform.system()
     candidates = {
-        "Windows": ["Microsoft YaHei", "SimHei", "FangSong"],
-        "Linux": ["Noto Sans CJK SC", "WenQuanYi Micro Hei", "DejaVu Sans"],
+        "Windows": ["Microsoft YaHei", "SimHei", "SimSun", "FangSong"],
+        "Linux": ["Noto Sans CJK SC", "Noto Sans CJK JP", "Noto Sans CJK TC", "Noto Sans SC", "WenQuanYi Micro Hei", "Source Han Sans SC"],
         "Darwin": ["PingFang SC", "Heiti SC", "Arial Unicode MS"],
-    }.get(system, ["DejaVu Sans"])
+    }.get(system, ["Noto Sans CJK SC", "Microsoft YaHei", "SimHei"])
+
+    # 先显式注册常见字体文件。某些环境的 Matplotlib 字体缓存不会自动发现 TTC 字体。
+    font_paths = []
+    if system == "Windows":
+        font_paths = [
+            r"C:\Windows\Fonts\msyh.ttc",
+            r"C:\Windows\Fonts\msyhbd.ttc",
+            r"C:\Windows\Fonts\simhei.ttf",
+            r"C:\Windows\Fonts\simsun.ttc",
+        ]
+    elif system == "Linux":
+        font_paths = [
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/opentype/noto/NotoSansCJKsc-Regular.otf",
+            "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+            "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        ]
+    elif system == "Darwin":
+        font_paths = [
+            "/System/Library/Fonts/PingFang.ttc",
+            "/System/Library/Fonts/STHeiti Medium.ttc",
+        ]
+
+    for font_path in font_paths:
+        if Path(font_path).exists():
+            try:
+                font_manager.fontManager.addfont(font_path)
+            except Exception:
+                pass
 
     installed = {font.name for font in font_manager.fontManager.ttflist}
-    selected = next((name for name in candidates if name in installed), "DejaVu Sans")
+    selected = next((name for name in candidates if name in installed), None)
 
-    matplotlib.rcParams["font.family"] = "sans-serif"
-    matplotlib.rcParams["font.sans-serif"] = [selected, "DejaVu Sans"]
+    if selected is None:
+        # 再尝试按字体名查找；不允许静默回退到不含中文字形的 DejaVu Sans。
+        for name in candidates:
+            try:
+                font_manager.findfont(name, fallback_to_default=False)
+                selected = name
+                break
+            except Exception:
+                continue
+
+    if selected:
+        matplotlib.rcParams["font.family"] = [selected]
+        matplotlib.rcParams["font.sans-serif"] = [selected]
+    else:
+        # 不伪称中文字体已配置成功；用户可据此安装 Noto Sans CJK / 微软雅黑。
+        matplotlib.rcParams["font.family"] = ["sans-serif"]
+        matplotlib.rcParams["font.sans-serif"] = candidates + ["DejaVu Sans"]
+
     matplotlib.rcParams["font.size"] = 11
     matplotlib.rcParams["axes.unicode_minus"] = False
     matplotlib.rcParams["figure.dpi"] = 150
@@ -82,7 +128,10 @@ class NumericalSimulation:
     def forward_difference_time(self, field: np.ndarray, rate: np.ndarray) -> np.ndarray:
         return field + rate * self.dt
 
-    def explicit_solver(self, diffusion_coeff: float, reaction_rate: float) -> np.ndarray:
+    def explicit_solver(
+        self, diffusion_coeff: float, reaction_rate: float,
+        source_field: np.ndarray = None,
+    ) -> np.ndarray:
         """Au 场景显式扩散—反应求解器（周期边界）。"""
         diffusion_coeff = float(diffusion_coeff)
         reaction_rate = float(reaction_rate)
@@ -107,6 +156,11 @@ class NumericalSimulation:
         )
 
         rate = diffusion_coeff * laplacian - reaction_rate * c
+        if source_field is not None:
+            source = np.asarray(source_field, dtype=float)
+            if source.shape != c.shape:
+                raise ValueError("Au沉淀源项场的维度必须与浓度场一致。")
+            rate = rate + source
         self.concentration = np.maximum(self.forward_difference_time(c, rate), 0.0)
         self.time += self.dt
         return self.concentration
@@ -139,9 +193,14 @@ class NumericalSimulation:
             # 经验参数：水流动性越大，一阶淋滤损失速率越大。
             # 需要结合实际实验/野外数据校准，不能直接视为真实物理常数。
             mobility_rate = self.water_mobility * 1.0e-5
-        mobility_rate = float(mobility_rate)
-        if mobility_rate < 0:
-            raise ValueError("淋滤损失速率不能为负数。")
+        mobility_rate = np.asarray(mobility_rate, dtype=float)
+        if mobility_rate.ndim == 0:
+            mobility_rate = float(mobility_rate)
+            if mobility_rate < 0:
+                raise ValueError("淋滤损失速率不能为负数。")
+        else:
+            if mobility_rate.shape != self.concentration.shape or np.any(mobility_rate < 0):
+                raise ValueError("空间淋滤损失速率场的维度不正确或包含负值。")
 
         old = self.concentration.copy()
         guess = old.copy()
@@ -234,8 +293,8 @@ class SceneManager:
                 "water_mobility_range": (0.1, 10.0),
                 "time_range": (1000, 100000),
                 "dt": 100.0,
-                "diffusion_coeff": 1e-7,
-                "reaction_rate": 1e-5,
+                "diffusion_coeff": 1e-5,
+                "reaction_rate": 1e-7,
                 "solver_type": "implicit",
             },
         }
@@ -255,7 +314,9 @@ class ResultVisualization:
         self.simulation = simulation
         setup_chinese_font()
 
-    def plot_contour(self, title: str = "浓度等值线图") -> plt.Figure:
+    def plot_contour(
+        self, title: str = "浓度等值线图", scene_key: str = "au_hydrothermal"
+    ) -> plt.Figure:
         """绘制当前浓度场；近似均匀时不人为制造虚假等值线梯度。"""
         setup_chinese_font()
         field = np.asarray(self.simulation.concentration, dtype=float)
@@ -271,7 +332,7 @@ class ResultVisualization:
             image = ax.imshow(
                 field,
                 origin="lower",
-                cmap="viridis",
+                cmap="magma" if scene_key == "au_hydrothermal" else "YlGnBu",
                 vmin=min_c - epsilon,
                 vmax=max_c + epsilon,
                 aspect="auto",
@@ -284,14 +345,18 @@ class ResultVisualization:
                 bbox={"facecolor": "black", "alpha": 0.45, "pad": 4},
             )
         else:
-            levels = np.linspace(min_c, max_c, 20)
+            # 使用场景专属色带；等值线仍由真实浓度值决定，不人为改变数据。
+            levels = np.linspace(min_c, max_c, 24)
+            cmap = "magma" if scene_key == "au_hydrothermal" else "YlGnBu"
             contour = ax.contourf(
-                field, levels=levels, cmap="viridis", extend="neither"
+                field, levels=levels, cmap=cmap, extend="neither"
             )
-            ax.contour(
-                field, levels=levels, colors="white",
-                linewidths=0.45, alpha=0.65
-            )
+            line_levels = levels[1:-1:2]
+            if len(line_levels):
+                ax.contour(
+                    field, levels=line_levels, colors="black" if scene_key == "au_hydrothermal" else "white",
+                    linewidths=0.55, alpha=0.65
+                )
             fig.colorbar(contour, ax=ax, label="浓度（ppm）", shrink=0.85)
 
         ax.set_title(title, fontsize=14)
@@ -299,6 +364,15 @@ class ResultVisualization:
         ax.set_ylabel("空间坐标 Y（网格）")
         ax.set_xlim(-0.5, field.shape[1] - 0.5)
         ax.set_ylim(-0.5, field.shape[0] - 0.5)
+        ax.set_aspect("equal")
+        if scene_key == "li_weathering":
+            ax.text(0.02, 0.02, "地表淋滤影响区位于图件上方（Y较小）",
+                    transform=ax.transAxes, ha="left", va="bottom", fontsize=9,
+                    bbox={"facecolor": "white", "alpha": 0.75, "edgecolor": "none"})
+        else:
+            ax.text(0.02, 0.02, "中心热液通道附近为Au沉淀源区",
+                    transform=ax.transAxes, ha="left", va="bottom", fontsize=9,
+                    bbox={"facecolor": "white", "alpha": 0.75, "edgecolor": "none"})
         fig.tight_layout()
         return fig
 
@@ -727,14 +801,35 @@ def main():
                     status = st.empty()
                     record_interval = max(1, steps // 100)
 
+                    # 两个场景采用不同的空间过程：Au在中心热液通道持续沉淀；
+                    # Li在地表附近发生更强淋滤，损失强度随深度衰减。
+                    au_source_field = None
+                    li_mobility_field = None
+                    if loaded_key == "au_hydrothermal":
+                        yy, xx = np.indices(sim.domain_size)
+                        cx, cy = sim.domain_size[0] / 2.0, sim.domain_size[1] / 2.0
+                        sigma = 5.0
+                        gaussian = np.exp(-((xx - cy) ** 2 + (yy - cx) ** 2) / (2.0 * sigma ** 2))
+                        au_source_field = float(scene["initial_concentration"]) * 1.0e-3 * gaussian
+                    elif loaded_key == "li_weathering":
+                        depth = np.arange(sim.domain_size[0], dtype=float)[:, None]
+                        surface_profile = np.exp(-depth / 10.0)
+                        li_mobility_field = (params["water_mobility"] * 1.0e-5) * np.broadcast_to(
+                            surface_profile, sim.domain_size
+                        ).copy()
+
                     for step in range(steps):
                         if solver_type == "explicit":
-                            sim.explicit_solver(diffusion_coeff, reaction_rate)
+                            sim.explicit_solver(
+                                diffusion_coeff, reaction_rate,
+                                source_field=au_source_field,
+                            )
                         elif solver_type == "implicit":
                             sim.implicit_solver(
                                 diffusion_coeff,
                                 reaction_rate,
                                 max_iter=20,
+                                mobility_rate=li_mobility_field,
                             )
                         else:
                             raise ValueError(f"未知求解器类型：{solver_type}")
@@ -858,7 +953,8 @@ def main():
 
         with tab1:
             contour_fig = vis.plot_contour(
-                title=f"{scene_options[loaded_key]}：浓度空间分布"
+                title=f"{scene_options[loaded_key]}：浓度空间分布",
+                scene_key=loaded_key,
             )
             st.pyplot(contour_fig, clear_figure=True)
             plt.close(contour_fig)
