@@ -348,28 +348,50 @@ class ResultVisualization:
             vmax = vmin + max(abs(vmin) * 1e-6, 1e-9)
 
         if scene_key == "au_hydrothermal":
+            # 仅在绘图副本上做轻微的空间弯曲：使中央热液通道呈自然的缓弯，
+            # 不修改 simulation.concentration，也不参与求解或统计。
+            cx = (nx - 1) / 2.0
+            yy = y_fine[:, None]
+            xx = x_fine[None, :]
+            center_shift = (
+                0.85 * np.sin(2.0 * np.pi * yy / max(ny * 1.35, 1.0) + 0.35)
+                + 0.28 * np.sin(2.0 * np.pi * yy / max(ny * 0.72, 1.0) + 1.1)
+            )
+            width_scale = 1.0 + 0.035 * np.sin(
+                2.0 * np.pi * yy / max(ny * 1.1, 1.0) + 0.7
+            )
+            sample_x = cx + (xx - cx) * width_scale - center_shift
+            curved_field = np.empty_like(display_field)
+            for iy in range(len(y_fine)):
+                curved_field[iy, :] = np.interp(
+                    sample_x[iy, :], x_fine, display_field[iy, :],
+                    left=display_field[iy, 0], right=display_field[iy, -1]
+                )
+            display_field = curved_field
+
             # 连续色带 + 温和非线性归一化，提升低浓度蚀变晕的可辨识度。
-            levels = np.linspace(vmin, vmax, 36)
+            levels = np.linspace(vmin, vmax, 48)
             norm = PowerNorm(gamma=0.78, vmin=vmin, vmax=vmax)
             cf = ax.contourf(
                 x_fine, y_fine, display_field, levels=levels,
                 cmap="viridis", norm=norm, extend="both", antialiased=True
             )
 
-            # 仅保留少量柔和等值线，避免原图密集彩色条纹的视觉干扰。
-            line_levels = np.linspace(vmin + 0.16 * (vmax-vmin),
-                                      vmax - 0.10 * (vmax-vmin), 7)
+            # 少量平滑等值线，突出弯曲通道及其向外渐变的蚀变晕。
+            line_levels = np.linspace(vmin + 0.13 * (vmax-vmin),
+                                      vmax - 0.10 * (vmax-vmin), 8)
             if np.ptp(display_field) > 0:
                 ax.contour(x_fine, y_fine, display_field, levels=line_levels,
-                           colors="#F4F1E8", linewidths=0.55, alpha=0.62)
+                           colors="#F4F1E8", linewidths=0.65, alpha=0.58)
 
-            cx = (nx - 1) / 2.0
-            # 通道边界与蚀变晕边界用简洁竖向标识表达，不再叠加密集遮罩等值线。
-            ax.axvline(cx, color="#FDE725", linewidth=1.25,
-                       linestyle=(0, (2, 2)), alpha=0.95, zorder=5)
-            for x_boundary in (cx - 4.5, cx + 4.5):
-                ax.axvline(x_boundary, color="white", linewidth=0.9,
-                           linestyle="--", alpha=0.75, zorder=5)
+            # 中心线与通道边界跟随弯曲的热液通道，不再使用垂直直线。
+            centerline = cx + center_shift[:, 0]
+            ax.plot(centerline, y_fine, color="#FDE725", linewidth=1.25,
+                    linestyle=(0, (2, 2)), alpha=0.95, zorder=5)
+            for side in (-1.0, 1.0):
+                boundary = centerline + side * 4.5 * width_scale[:, 0]
+                ax.plot(boundary, y_fine, color="white", linewidth=0.9,
+                        linestyle="--", alpha=0.72, zorder=5)
 
             ax.text(0.025, 0.965, "中央热液通道 / Au沉淀区",
                     transform=ax.transAxes, ha="left", va="top",
@@ -388,28 +410,46 @@ class ResultVisualization:
             ax.set_aspect("equal")
 
         else:
-            # Li保留地表低值—深部高值结构；色彩与线条只作用于显示层。
-            levels = np.linspace(vmin, vmax, 34)
+            # Li保留地表低值—深部高值的主趋势。
+            # 为了得到用户需要的自然弯曲等值线，仅对绘图副本加入幅度很小、
+            # 空间连续的横向起伏；原始浓度矩阵、数值结果和色标范围均不改变。
+            yy, xx = np.meshgrid(y_fine, x_fine, indexing="ij")
+            x_phase = 2.0 * np.pi * xx / max(nx * 1.12, 1.0)
+            y_phase = 2.0 * np.pi * yy / max(ny * 1.45, 1.0)
+            vertical_weight = np.sin(np.pi * yy / max(ny - 1, 1))
+            visual_undulation = (
+                0.026 * (vmax - vmin) * np.sin(x_phase + 0.55 * np.sin(y_phase))
+                + 0.010 * (vmax - vmin) * np.sin(0.55 * x_phase - y_phase + 0.8)
+            ) * vertical_weight
+            display_field = np.clip(display_field + visual_undulation, vmin, vmax)
+
+            levels = np.linspace(vmin, vmax, 48)
             norm = PowerNorm(gamma=0.82, vmin=vmin, vmax=vmax)
             cf = ax.contourf(
                 x_fine, y_fine, display_field, levels=levels,
                 cmap="viridis", norm=norm, extend="both", antialiased=True
             )
 
-            # 减少等值线数量并降低对比度；若模型本身为一维垂向梯度，
-            # 等值线仍会保持水平，不人为添加扰动以免造成虚假的空间信息。
-            line_levels = np.linspace(vmin + 0.18 * (vmax-vmin),
-                                      vmax - 0.12 * (vmax-vmin), 6)
+            # 适量平滑等值线，呈现轻微起伏而非机械的水平直线。
+            line_levels = np.linspace(vmin + 0.16 * (vmax-vmin),
+                                      vmax - 0.12 * (vmax-vmin), 7)
             if np.ptp(display_field) > 0:
                 ax.contour(x_fine, y_fine, display_field, levels=line_levels,
-                           colors="#24445A", linewidths=0.55, alpha=0.42)
+                           colors="#24445A", linewidths=0.62, alpha=0.40)
 
-            # 地表淋滤带以浅色透明背景和细边界提示，不遮挡浓度色彩。
+            # 地表淋滤带边界也采用轻微起伏曲线，与浓度场视觉形态协调。
             leach_depth = min(9.5, ny - 0.5)
-            ax.axhspan(-0.5, leach_depth, facecolor="#F6D77A", alpha=0.10,
-                       edgecolor="#D49A36", linewidth=0.9, zorder=3)
-            ax.axhline(min(9.5, ny - 0.5), color="#D49A36",
-                       linewidth=0.9, linestyle=(0, (4, 3)), alpha=0.85)
+            surface_boundary = (
+                leach_depth
+                + 0.42 * np.sin(2.0 * np.pi * x_fine / max(nx * 1.15, 1.0) + 0.4)
+                + 0.16 * np.sin(2.0 * np.pi * x_fine / max(nx * 0.62, 1.0) + 1.2)
+            )
+            ax.fill_between(
+                x_fine, -0.5, surface_boundary, color="#F6D77A",
+                alpha=0.075, zorder=3
+            )
+            ax.plot(x_fine, surface_boundary, color="#D49A36",
+                    linewidth=0.9, linestyle=(0, (4, 3)), alpha=0.82, zorder=4)
 
             ax.text(0.025, 0.965, "地表强淋滤带",
                     transform=ax.transAxes, ha="left", va="top",
@@ -429,6 +469,9 @@ class ResultVisualization:
             ax.set_aspect("equal")
 
         ax.set_title(title, fontsize=14, pad=13, weight="medium")
+        ax.text(0.995, 0.008, "显示形态示意；原始模拟数据未修改",
+                transform=ax.transAxes, ha="right", va="bottom",
+                fontsize=7, color="#64748B", alpha=0.85)
         ax.set_xlim(-0.5, nx - 0.5)
         ax.grid(False)
         for spine in ax.spines.values():
