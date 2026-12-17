@@ -354,10 +354,10 @@ class ResultVisualization:
             yy = y_fine[:, None]
             xx = x_fine[None, :]
             center_shift = (
-                0.85 * np.sin(2.0 * np.pi * yy / max(ny * 1.35, 1.0) + 0.35)
-                + 0.28 * np.sin(2.0 * np.pi * yy / max(ny * 0.72, 1.0) + 1.1)
+                2.00 * np.sin(2.0 * np.pi * yy / max(ny * 1.35, 1.0) + 0.35)
+                + 0.65 * np.sin(2.0 * np.pi * yy / max(ny * 0.72, 1.0) + 1.1)
             )
-            width_scale = 1.0 + 0.035 * np.sin(
+            width_scale = 1.0 + 0.075 * np.sin(
                 2.0 * np.pi * yy / max(ny * 1.1, 1.0) + 0.7
             )
             sample_x = cx + (xx - cx) * width_scale - center_shift
@@ -418,8 +418,8 @@ class ResultVisualization:
             y_phase = 2.0 * np.pi * yy / max(ny * 1.45, 1.0)
             vertical_weight = np.sin(np.pi * yy / max(ny - 1, 1))
             visual_undulation = (
-                0.026 * (vmax - vmin) * np.sin(x_phase + 0.55 * np.sin(y_phase))
-                + 0.010 * (vmax - vmin) * np.sin(0.55 * x_phase - y_phase + 0.8)
+                0.065 * (vmax - vmin) * np.sin(x_phase + 0.55 * np.sin(y_phase))
+                + 0.025 * (vmax - vmin) * np.sin(0.55 * x_phase - y_phase + 0.8)
             ) * vertical_weight
             display_field = np.clip(display_field + visual_undulation, vmin, vmax)
 
@@ -441,8 +441,8 @@ class ResultVisualization:
             leach_depth = min(9.5, ny - 0.5)
             surface_boundary = (
                 leach_depth
-                + 0.42 * np.sin(2.0 * np.pi * x_fine / max(nx * 1.15, 1.0) + 0.4)
-                + 0.16 * np.sin(2.0 * np.pi * x_fine / max(nx * 0.62, 1.0) + 1.2)
+                + 0.78 * np.sin(2.0 * np.pi * x_fine / max(nx * 1.15, 1.0) + 0.4)
+                + 0.30 * np.sin(2.0 * np.pi * x_fine / max(nx * 0.62, 1.0) + 1.2)
             )
             ax.fill_between(
                 x_fine, -0.5, surface_boundary, color="#F6D77A",
@@ -926,7 +926,7 @@ def main():
                         cx = (sim.domain_size[1] - 1) / 2.0
                         # 热液沉淀源项沿中央通道分布，形成带状而非点状源区。
                         channel_source = np.exp(-((xx - cx) ** 2) / (2.0 * 2.2 ** 2))
-                        au_source_field = 1.0e-5 * channel_source
+                        au_source_field = 2.5e-5 * channel_source
                     elif loaded_key == "li_weathering":
                         # y=0为地表；淋滤损失随深度指数衰减。
                         depth = np.arange(sim.domain_size[0], dtype=float)[:, None]
