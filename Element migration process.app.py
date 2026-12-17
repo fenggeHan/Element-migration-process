@@ -1,153 +1,217 @@
 import numpy as np
 import matplotlib.pyplot as plt
 import streamlit as st
-import csv
-import json
-from io import StringIO, BytesIO
-from typing import Dict, List, Tuple
 import pandas as pd
 import matplotlib
-import os
 import platform
+from io import BytesIO
+from typing import Dict, List, Tuple
+
 
 # ===================== 全局配置 =====================
-# 深度优化跨平台字体配置（解决中文显示问题）
 def setup_chinese_font():
-    """跨平台中文字体配置，自动检测可用字体"""
-    # 先清空字体缓存
-    matplotlib.rcParams.update(matplotlib.rcParamsDefault)
-    
-    # Windows/Linux/macOS 字体优先级
-    font_paths = {
-        'Windows': ['SimHei', 'Microsoft YaHei', 'FangSong'],
-        'Linux': ['WenQuanYi Micro Hei', 'DejaVu Sans'],
-        'Darwin': ['PingFang SC', 'Heiti TC', 'Arial Unicode MS']
-    }
-    
-    # 检测系统类型
-    system = platform.system()
-    candidate_fonts = font_paths.get(system, ['DejaVu Sans'])
-    
-    # 检测可用字体
-    available_fonts = [f for f in candidate_fonts if f in plt.rcParams['font.sans-serif']]
-    if available_fonts:
-        plt.rcParams["font.family"] = available_fonts
-    else:
-        plt.rcParams["font.family"] = ['DejaVu Sans']
-    
-    # 基础配置
-    plt.rcParams["font.size"] = 11
-    plt.rcParams["axes.unicode_minus"] = False  # 解决负号显示
-    plt.rcParams["figure.dpi"] = 150
-    plt.rcParams["savefig.dpi"] = 150
-    plt.rcParams["figure.facecolor"] = "white"
-    plt.rcParams["axes.facecolor"] = "white"
+    """跨平台中文字体配置。使用 Matplotlib 字体管理器检测已安装字体。"""
+    from matplotlib import font_manager
 
-# 初始化字体配置
+    system = platform.system()
+    candidates = {
+        "Windows": ["Microsoft YaHei", "SimHei", "FangSong"],
+        "Linux": ["Noto Sans CJK SC", "WenQuanYi Micro Hei", "DejaVu Sans"],
+        "Darwin": ["PingFang SC", "Heiti SC", "Arial Unicode MS"],
+    }.get(system, ["DejaVu Sans"])
+
+    installed = {font.name for font in font_manager.fontManager.ttflist}
+    selected = next((name for name in candidates if name in installed), "DejaVu Sans")
+
+    matplotlib.rcParams["font.family"] = "sans-serif"
+    matplotlib.rcParams["font.sans-serif"] = [selected, "DejaVu Sans"]
+    matplotlib.rcParams["font.size"] = 11
+    matplotlib.rcParams["axes.unicode_minus"] = False
+    matplotlib.rcParams["figure.dpi"] = 150
+    matplotlib.rcParams["savefig.dpi"] = 150
+    matplotlib.rcParams["figure.facecolor"] = "white"
+    matplotlib.rcParams["axes.facecolor"] = "white"
+
+
 setup_chinese_font()
 
 st.set_page_config(
     page_title="地球化学元素迁移虚拟仿真平台",
     page_icon="🌍",
-    layout="wide"
+    layout="wide",
 )
+
 
 # ===================== 1. 数值模拟核心模块 =====================
 class NumericalSimulation:
-    """基于有限差分法的元素迁移数值模拟核心类"""
+    """二维元素浓度场模拟。
 
-    def __init__(self, domain_size: Tuple[int, int] = (50, 50), dx: float = 1.0, dy: float = 1.0, dt: float = 1.0):
-        self.domain_size = domain_size  # 模拟域尺寸 (x, y)
-        self.dx, self.dy = dx, dy  # 空间步长
-        self.dt = dt  # 时间步长
-        self.concentration = np.zeros(domain_size)  # 元素浓度场
-        self.time = 0.0  # 当前模拟时间
-        self.saturation_concentration = 1.0  # 饱和浓度（用于水-岩反应）
-        self.water_mobility = 1.0  # 新增：水的流动性参数（影响Li流失速率）
+    Au：显式扩散—一阶反应模型，保留原有周期边界处理。
+    Li：隐式扩散—一阶反应/淋滤损失模型，采用无通量边界和向量化 Jacobi 迭代。
+
+    注意：Li 模型中的 mobility_rate 是现阶段的经验性一阶损失参数，
+    并非由水流速度、孔隙度、渗透率或矿物溶解实验反演得到的真实淋滤动力学参数。
+    """
+
+    def __init__(
+        self,
+        domain_size: Tuple[int, int] = (50, 50),
+        dx: float = 1.0,
+        dy: float = 1.0,
+        dt: float = 1.0,
+    ):
+        self.domain_size = domain_size
+        self.dx = float(dx)
+        self.dy = float(dy)
+        self.dt = float(dt)
+        self.concentration = np.zeros(domain_size, dtype=float)
+        self.time = 0.0
+        self.saturation_concentration = 1.0
+        self.water_mobility = 1.0
 
     def central_difference_x(self, field: np.ndarray) -> np.ndarray:
-        """x方向中心差分计算梯度"""
-        return (np.roll(field, -1, axis=1) - np.roll(field, 1, axis=1)) / (2 * self.dx)
+        return (
+            np.roll(field, -1, axis=1) - np.roll(field, 1, axis=1)
+        ) / (2.0 * self.dx)
 
     def central_difference_y(self, field: np.ndarray) -> np.ndarray:
-        """y方向中心差分计算梯度"""
-        return (np.roll(field, -1, axis=0) - np.roll(field, 1, axis=0)) / (2 * self.dy)
+        return (
+            np.roll(field, -1, axis=0) - np.roll(field, 1, axis=0)
+        ) / (2.0 * self.dy)
 
     def forward_difference_time(self, field: np.ndarray, rate: np.ndarray) -> np.ndarray:
-        """时间向前差分更新"""
         return field + rate * self.dt
 
     def explicit_solver(self, diffusion_coeff: float, reaction_rate: float) -> np.ndarray:
-        """显式有限差分求解对流-扩散-反应方程"""
-        # 拉普拉斯算子（扩散项）
-        laplacian = (
-                (np.roll(self.concentration, -1, axis=1) + np.roll(self.concentration, 1,
-                                                                   axis=1) - 2 * self.concentration) / self.dx ** 2 +
-                (np.roll(self.concentration, -1, axis=0) + np.roll(self.concentration, 1,
-                                                                   axis=0) - 2 * self.concentration) / self.dy ** 2
-        )
-        diffusion_term = diffusion_coeff * laplacian
-        reaction_term = -reaction_rate * self.concentration  # 反应项（简化为线性衰减）
+        """Au 场景显式扩散—反应求解器（周期边界）。"""
+        diffusion_coeff = float(diffusion_coeff)
+        reaction_rate = float(reaction_rate)
 
-        # 更新浓度场
-        self.concentration = self.forward_difference_time(self.concentration, diffusion_term + reaction_term)
+        # 二维 FTCS 显式扩散稳定性条件：
+        # dt * D * (1/dx² + 1/dy²) <= 1/2
+        diffusion_number = self.dt * diffusion_coeff * (
+            1.0 / self.dx**2 + 1.0 / self.dy**2
+        )
+        reaction_number = self.dt * reaction_rate
+        if diffusion_number > 0.5 or reaction_number > 1.0:
+            raise ValueError(
+                "显式求解器时间步可能不稳定：请减小 dt 或扩散/反应参数。"
+            )
+
+        c = self.concentration
+        laplacian = (
+            (np.roll(c, -1, axis=1) + np.roll(c, 1, axis=1) - 2.0 * c)
+            / self.dx**2
+            + (np.roll(c, -1, axis=0) + np.roll(c, 1, axis=0) - 2.0 * c)
+            / self.dy**2
+        )
+
+        rate = diffusion_coeff * laplacian - reaction_rate * c
+        self.concentration = np.maximum(self.forward_difference_time(c, rate), 0.0)
         self.time += self.dt
-        # 确保浓度非负（物理意义约束）
-        self.concentration = np.clip(self.concentration, 0, None)
         return self.concentration
 
-    def implicit_solver(self, diffusion_coeff: float, reaction_rate: float, max_iter: int = 10) -> np.ndarray:
-        """隐式有限差分求解（Jacobi迭代）- 适配Li流失场景，加入水流动性影响"""
-        new_concentration = self.concentration.copy()
+    def implicit_solver(
+        self,
+        diffusion_coeff: float,
+        reaction_rate: float,
+        max_iter: int = 20,
+        tolerance: float = 1e-8,
+        mobility_rate: float = None,
+    ) -> np.ndarray:
+        """Li 场景隐式扩散—反应—淋滤损失求解器。
+
+        离散方程采用后向 Euler：
+        C(t+dt) - dt*D*Laplacian(C(t+dt))
+        + dt*(reaction_rate + mobility_rate)*C(t+dt) = C(t)
+
+        使用向量化 Jacobi 迭代求解。边界采用零法向梯度（无通量）条件；
+        一阶损失项表示从计算域移出的 Li，不等同于显式解析的水流对流输运。
+        """
+        diffusion_coeff = float(diffusion_coeff)
+        reaction_rate = float(reaction_rate)
+        if diffusion_coeff < 0 or reaction_rate < 0:
+            raise ValueError("扩散系数和反应速率不能为负数。")
+        if max_iter < 1:
+            raise ValueError("max_iter 必须大于或等于1。")
+
+        if mobility_rate is None:
+            # 经验参数：水流动性越大，一阶淋滤损失速率越大。
+            # 需要结合实际实验/野外数据校准，不能直接视为真实物理常数。
+            mobility_rate = self.water_mobility * 1.0e-5
+        mobility_rate = float(mobility_rate)
+        if mobility_rate < 0:
+            raise ValueError("淋滤损失速率不能为负数。")
+
+        old = self.concentration.copy()
+        guess = old.copy()
+
+        alpha_x = self.dt * diffusion_coeff / self.dx**2
+        alpha_y = self.dt * diffusion_coeff / self.dy**2
+        sink_number = self.dt * (reaction_rate + mobility_rate)
+        denominator = 1.0 + 2.0 * alpha_x + 2.0 * alpha_y + sink_number
+
         for _ in range(max_iter):
-            for i in range(1, self.domain_size[0] - 1):
-                for j in range(1, self.domain_size[1] - 1):
-                    # 隐式格式离散，加入水流动性系数（放大Li流失速率）
-                    mobility_factor = self.water_mobility * 1e-2
-                    new_concentration[i, j] = (
-                                                      self.concentration[i, j] + self.dt * diffusion_coeff * (
-                                                      (self.concentration[i + 1, j] + self.concentration[
-                                                          i - 1, j]) / self.dx ** 2 +
-                                                      (self.concentration[i, j + 1] + self.concentration[
-                                                          i, j - 1]) / self.dy ** 2
-                                              ) - mobility_factor * self.concentration[i, j]
-                                              ) / (1 + self.dt * (
-                            2 * diffusion_coeff * (1 / self.dx ** 2 + 1 / self.dy ** 2) + reaction_rate))
-        self.concentration = new_concentration
-        self.concentration = np.clip(self.concentration, 0, None)
+            # 复制上一轮完整迭代结果，确保这是 Jacobi 而非原地 Gauss-Seidel 更新。
+            previous = guess
+            padded = np.pad(previous, ((1, 1), (1, 1)), mode="edge")
+
+            neighbors_x = padded[1:-1, 2:] + padded[1:-1, :-2]
+            neighbors_y = padded[2:, 1:-1] + padded[:-2, 1:-1]
+
+            updated = (
+                old + alpha_x * neighbors_x + alpha_y * neighbors_y
+            ) / denominator
+
+            # 收敛判断；达到容差则提前结束迭代。
+            difference = np.max(np.abs(updated - previous))
+            guess = updated
+            if difference < tolerance:
+                break
+
+        self.concentration = np.maximum(guess, 0.0)
         self.time += self.dt
         return self.concentration
 
     def set_water_mobility(self, mobility: float):
-        """新增：设置水的流动性参数"""
+        mobility = float(mobility)
+        if mobility < 0:
+            raise ValueError("水的流动性参数不能为负数。")
         self.water_mobility = mobility
 
-    def water_rock_reaction(self, mineral_dissolution_rate: float, surface_area: float) -> float:
-        """水-岩相互作用：矿物溶解动力学模型"""
-        return mineral_dissolution_rate * surface_area * (1 - self.concentration / self.saturation_concentration)
+    def water_rock_reaction(
+        self, mineral_dissolution_rate: float, surface_area: float
+    ) -> float:
+        """简化水-岩相互作用速率示意函数；当前主模拟器未直接调用。"""
+        return mineral_dissolution_rate * surface_area * (
+            1.0 - self.concentration / self.saturation_concentration
+        )
 
-    def magma_crystallization(self, distribution_coefficient: float, melt_fraction: float) -> np.ndarray:
-        """岩浆结晶分异：瑞利结晶模型"""
-        return self.concentration * (1 - melt_fraction) ** (distribution_coefficient - 1)
+    def magma_crystallization(
+        self, distribution_coefficient: float, melt_fraction: float
+    ) -> np.ndarray:
+        """瑞利结晶分异示意函数；当前两个预设场景未直接调用。"""
+        if not 0 <= melt_fraction < 1:
+            raise ValueError("melt_fraction 必须满足 0 <= F < 1。")
+        return self.concentration * (1.0 - melt_fraction) ** (
+            distribution_coefficient - 1.0
+        )
 
     def reset_concentration(self):
-        """重置浓度场"""
-        self.concentration = np.zeros(self.domain_size)
+        self.concentration = np.zeros(self.domain_size, dtype=float)
         self.time = 0.0
-        self.water_mobility = 1.0  # 重置水流动性
+        self.water_mobility = 1.0
+
 
 # ===================== 2. 场景预设与自定义模块 =====================
 class SceneManager:
-    """管理内置场景与自定义场景"""
-
     def __init__(self):
-        # 初始化所有场景参数（包含Li场景的water_mobility_range）
         self.scenes: Dict[str, Dict] = {
             "au_hydrothermal": {
                 "name": "热液蚀变Au富集",
-                "initial_concentration": 0.01,  # ppm
+                "initial_concentration": 0.01,
                 "temperature_range": (0, 1000),
-                "ph_range": (2.0, 8.0),  # 保持原有范围
+                "ph_range": (2.0, 8.0),
                 "pressure_range": (10, 1000),
                 "eh_range": (-200, 400),
                 "sulfur_content_range": (0.01, 1.0),
@@ -156,199 +220,241 @@ class SceneManager:
                 "dt": 1.0,
                 "diffusion_coeff": 1e-6,
                 "reaction_rate": 1e-4,
-                "solver_type": "explicit"
+                "solver_type": "explicit",
             },
             "li_weathering": {
-                "name": "风化淋滤Li流失",  # 确认场景名称定义正确
-                "initial_concentration": 50,  # ppm
-                "ph_range": (0.0, 12.0),  # PH范围拓展至0-12
+                "name": "风化淋滤Li流失",
+                "initial_concentration": 50.0,
+                "ph_range": (0.0, 12.0),
                 "temperature_range": (0, 1000),
                 "pressure_range": (10, 1000),
                 "eh_range": (-200, 400),
                 "sulfur_content_range": (0.01, 1.0),
                 "chlorine_content_range": (0.1, 10.0),
-                "water_mobility_range": (0.1, 10.0),  # 水流动性参数范围（必加）
+                "water_mobility_range": (0.1, 10.0),
                 "time_range": (1000, 100000),
                 "dt": 100.0,
                 "diffusion_coeff": 1e-7,
                 "reaction_rate": 1e-5,
-                "solver_type": "implicit"
-            }
+                "solver_type": "implicit",
+            },
         }
 
     def get_scene(self, scene_name: str) -> Dict:
-        """安全获取场景参数，返回空字典+默认值避免KeyError"""
         scene = self.scenes.get(scene_name, {})
-        # 为Li场景补充默认参数（防止参数缺失）
-        if scene_name == "li_weathering":
-            scene.setdefault("water_mobility_range", (0.1, 10.0))
-            scene.setdefault("ph_range", (0.0, 12.0))
-            scene.setdefault("temperature_range", (0, 1000))
-            scene.setdefault("initial_concentration", 50.0)
-        return scene
+        return scene.copy()
 
     def create_custom_scene(self, name: str, params: Dict) -> Dict:
-        """创建自定义场景"""
         self.scenes[name] = params
         return self.scenes[name]
 
+
 # ===================== 3. 结果可视化与分析模块 =====================
 class ResultVisualization:
-    """结果可视化与分析工具（修复导出数据格式错误）"""
-
     def __init__(self, simulation: NumericalSimulation):
         self.simulation = simulation
         setup_chinese_font()
 
     def plot_contour(self, title: str = "浓度等值线图") -> plt.Figure:
-        """重构等值线图绘制逻辑"""
+        """绘制当前浓度场；近似均匀时不人为制造虚假等值线梯度。"""
         setup_chinese_font()
-        fig, ax = plt.subplots(figsize=(10, 8), dpi=150, facecolor="white")
-        fig.suptitle("Concentration Contour Map", fontsize=14, fontweight='bold')
+        field = np.asarray(self.simulation.concentration, dtype=float)
+        fig, ax = plt.subplots(figsize=(9, 7), dpi=150, facecolor="white")
 
-        # 生成浓度等值线（确保梯度可见）
-        min_c = np.min(self.simulation.concentration)
-        max_c = np.max(self.simulation.concentration)
-        if max_c - min_c < 1e-6:
-            levels = np.linspace(min_c, min_c + 5.0, 20)
+        min_c = float(np.min(field))
+        max_c = float(np.max(field))
+        span = max_c - min_c
+
+        if np.isclose(span, 0.0, rtol=1e-10, atol=1e-12):
+            # 常数场用图像显示，色标范围仅用于避免 vmin == vmax。
+            epsilon = max(abs(min_c) * 1e-6, 1e-9)
+            image = ax.imshow(
+                field,
+                origin="lower",
+                cmap="viridis",
+                vmin=min_c - epsilon,
+                vmax=max_c + epsilon,
+                aspect="auto",
+            )
+            fig.colorbar(image, ax=ax, label="浓度（ppm）", shrink=0.85)
+            ax.text(
+                0.5, 0.96, f"浓度近似均一：{min_c:.6g} ppm",
+                transform=ax.transAxes, ha="center", va="top",
+                color="white", fontsize=10,
+                bbox={"facecolor": "black", "alpha": 0.45, "pad": 4},
+            )
         else:
             levels = np.linspace(min_c, max_c, 20)
+            contour = ax.contourf(
+                field, levels=levels, cmap="viridis", extend="neither"
+            )
+            ax.contour(
+                field, levels=levels, colors="white",
+                linewidths=0.45, alpha=0.65
+            )
+            fig.colorbar(contour, ax=ax, label="浓度（ppm）", shrink=0.85)
 
-        # 绘制填充等值线
-        contour = ax.contourf(
-            self.simulation.concentration,
-            levels=levels,
-            cmap='viridis',
-            extend='both',
-            alpha=0.8
-        )
-        ax.contour(
-            self.simulation.concentration,
-            levels=levels,
-            colors='white',
-            linewidths=0.5,
-            alpha=0.5
-        )
-
-        # 添加颜色条
-        cbar = fig.colorbar(contour, ax=ax, label='Concentration (ppm)', shrink=0.8)
-        cbar.ax.set_ylabel('Concentration (ppm)', fontsize=10)
-
-        # 设置坐标轴
-        ax.set_xlabel('Spatial Coordinate X', fontsize=12)
-        ax.set_ylabel('Spatial Coordinate Y', fontsize=12)
-        ax.tick_params(axis='both', labelsize=10)
-        plt.tight_layout()
-        
+        ax.set_title(title, fontsize=14)
+        ax.set_xlabel("空间坐标 X（网格）")
+        ax.set_ylabel("空间坐标 Y（网格）")
+        ax.set_xlim(-0.5, field.shape[1] - 0.5)
+        ax.set_ylim(-0.5, field.shape[0] - 0.5)
+        fig.tight_layout()
         return fig
 
-    def plot_time_series(self, time_points: List[float], concentrations: List[float],
-                         title: str = "浓度-时间曲线") -> plt.Figure:
-        """绘制浓度随时间变化曲线"""
+    def plot_time_series(
+        self,
+        time_points: List[float],
+        concentrations: List[float],
+        title: str = "浓度—时间曲线",
+        scene_key: str = "au_hydrothermal",
+        loss_percentages: List[float] = None,
+    ) -> plt.Figure:
+        """Au 绘制平均浓度；Li 同时绘制平均浓度和相对浓度降低率。"""
         setup_chinese_font()
-        fig, ax = plt.subplots(figsize=(10, 4), dpi=150, facecolor="white")
-        
-        ax.plot(time_points, concentrations, 'b-', linewidth=2, alpha=0.8)
-        ax.set_xlabel('Time', fontsize=12)
-        ax.set_ylabel('Average Concentration (ppm)', fontsize=12)
-        ax.set_title("Concentration-Time Curve", fontsize=14, pad=10)
-        ax.grid(True, alpha=0.3, linestyle='--')
-        ax.tick_params(axis='both', labelsize=10)
-        plt.tight_layout()
-        
+        fig, ax1 = plt.subplots(figsize=(10, 4.8), dpi=150, facecolor="white")
+
+        if not time_points or not concentrations:
+            ax1.text(0.5, 0.5, "暂无有效时间序列数据",
+                     ha="center", va="center", transform=ax1.transAxes)
+            ax1.set_axis_off()
+            fig.tight_layout()
+            return fig
+
+        n = min(len(time_points), len(concentrations))
+        x = np.asarray(time_points[:n], dtype=float)
+        y = np.asarray(concentrations[:n], dtype=float)
+
+        ax1.plot(
+            x, y, color="tab:blue", linewidth=2,
+            label="全场平均浓度"
+        )
+        ax1.set_xlabel("模拟时间")
+        ax1.set_ylabel("全场平均浓度（ppm）", color="tab:blue")
+        ax1.tick_params(axis="y", labelcolor="tab:blue")
+        ax1.grid(True, alpha=0.3, linestyle="--")
+
+        if scene_key == "li_weathering" and loss_percentages is not None:
+            loss = np.asarray(loss_percentages[:n], dtype=float)
+            ax2 = ax1.twinx()
+            ax2.plot(
+                x[:len(loss)], loss, color="tab:red",
+                linewidth=1.8, linestyle="--",
+                label="相对浓度降低率"
+            )
+            ax2.set_ylabel("相对浓度降低率（%）", color="tab:red")
+            ax2.tick_params(axis="y", labelcolor="tab:red")
+            ax2.set_ylim(
+                min(-1.0, float(np.nanmin(loss)) - 2.0),
+                max(5.0, float(np.nanmax(loss)) + 2.0)
+            )
+            lines1, labels1 = ax1.get_legend_handles_labels()
+            lines2, labels2 = ax2.get_legend_handles_labels()
+            ax1.legend(lines1 + lines2, labels1 + labels2, loc="best")
+        else:
+            ax1.legend(loc="best")
+
+        ax1.set_title(title, fontsize=14)
+        fig.tight_layout()
         return fig
 
-    def calculate_enrichment_factor(self, initial_concentration: float) -> float:
-        """计算元素富集/流失系数"""
-        max_concentration = np.max(self.simulation.concentration)
-        factor = max_concentration / initial_concentration if initial_concentration > 0 else 0.0
-        # Li流失场景返回流失系数
-        if "li_weathering" in st.session_state.get("current_scene", {}).get("name", ""):
-            return 1.0 / factor if factor > 0 else 0.0
-        return factor
+    def calculate_enrichment_factor(
+        self,
+        initial_concentration: float,
+        scene_key: str = "au_hydrothermal",
+        initial_mean_concentration: float = None,
+    ) -> float:
+        """Au：最大浓度/初始背景浓度；Li：相对浓度降低率（0—100%）。"""
+        current = self.simulation.concentration
+
+        if scene_key == "li_weathering":
+            baseline = (
+                float(initial_mean_concentration)
+                if initial_mean_concentration is not None
+                else float(initial_concentration)
+            )
+            current_mean = float(np.mean(current))
+            if baseline <= 0:
+                return 0.0
+            return (baseline - current_mean) / baseline * 100.0
+
+        if initial_concentration <= 0:
+            return 0.0
+        return float(np.max(current)) / float(initial_concentration)
 
     def export_excel(self) -> bytes:
-        """修复Excel导出格式：返回纯bytes（彻底解决Invalid binary data format错误）"""
-        try:
-            import openpyxl
-        except ImportError:
-            st.error("缺少Excel依赖：请在终端执行 pip install openpyxl")
-            return b""
-        
-        # 构建数据
-        x_coords, y_coords, concs = [], [], []
+        """导出当前二维浓度场的坐标和浓度。"""
         nx, ny = self.simulation.domain_size
+        x_coords, y_coords, concs = [], [], []
         for i in range(nx):
             for j in range(ny):
                 x_coords.append(i)
                 y_coords.append(j)
                 concs.append(float(self.simulation.concentration[i, j]))
-        
+
         df = pd.DataFrame({
-            'X坐标': x_coords,
-            'Y坐标': y_coords,
-            '浓度(ppm)': concs
+            "X坐标（网格）": x_coords,
+            "Y坐标（网格）": y_coords,
+            "浓度（ppm）": concs,
         })
-        
-        # 核心修复：确保返回纯bytes，而非BytesIO对象
+
         output = BytesIO()
         try:
-            with pd.ExcelWriter(output, engine='openpyxl') as writer:
-                df.to_excel(writer, sheet_name='浓度数据', index=False)
-            output.seek(0)
-            excel_bytes = output.getvalue()  # 转为纯字节数据
-            output.close()
-            return excel_bytes
-        except Exception as e:
-            st.error(f"Excel导出失败：{str(e)}")
-            return b""
+            with pd.ExcelWriter(output, engine="openpyxl") as writer:
+                df.to_excel(writer, sheet_name="浓度数据", index=False)
+            return output.getvalue()
+        except ImportError as exc:
+            raise RuntimeError("缺少 Excel 依赖，请执行 pip install openpyxl") from exc
 
     def export_vtk(self) -> str:
-        """修复VTK导出格式：返回纯字符串（彻底解决Invalid binary data format错误）"""
-        nx, ny = self.simulation.domain_size
+        """导出 VTK STRUCTURED_POINTS；数组第一维为 Y 行、第二维为 X 列。"""
+        nx, ny = self.simulation.domain_size[1], self.simulation.domain_size[0]
         n_points = nx * ny
-        
-        # 构建VTK内容（纯字符串）
-        vtk_content = f"""# vtk DataFile Version 3.0
-Geochemical Element Migration Simulation
-ASCII
-DATASET STRUCTURED_POINTS
-DIMENSIONS {ny} {nx} 1
-ORIGIN 0 0 0
-SPACING {self.simulation.dx} {self.simulation.dy} 1
-POINT_DATA {n_points}
-SCALARS concentration float 1
-LOOKUP_TABLE default
-"""
-        # 写入浓度数据
-        for j in range(ny):
-            for i in range(nx):
-                vtk_content += f"{self.simulation.concentration[i, j]:.6f}\n"
-        
-        return vtk_content  # 直接返回纯字符串
+        lines = [
+            "# vtk DataFile Version 3.0",
+            "Geochemical Element Migration Simulation",
+            "ASCII",
+            "DATASET STRUCTURED_POINTS",
+            f"DIMENSIONS {nx} {ny} 1",
+            "ORIGIN 0 0 0",
+            f"SPACING {self.simulation.dx} {self.simulation.dy} 1",
+            f"POINT_DATA {n_points}",
+            "SCALARS concentration float 1",
+            "LOOKUP_TABLE default",
+        ]
+        # VTK x 方向最快变化；每一行输出数组的一行。
+        for j in range(self.simulation.concentration.shape[0]):
+            for i in range(self.simulation.concentration.shape[1]):
+                lines.append(f"{self.simulation.concentration[j, i]:.8g}")
+        return "\n".join(lines) + "\n"
 
-# ===================== 4. 教学管理模块（保留） =====================
+
+# ===================== 4. 教学管理模块 =====================
 class TeachingManagement:
-    """教学任务管理与数据统计"""
-
     def __init__(self):
         self.tasks: Dict[str, Dict] = {}
         self.student_data: Dict[str, List[str]] = {}
 
-    def create_task(self, task_id: str, scene_name: str, param_ranges: Dict, deadline: str) -> None:
+    def create_task(
+        self, task_id: str, scene_name: str,
+        param_ranges: Dict, deadline: str
+    ) -> None:
         self.tasks[task_id] = {
             "scene_name": scene_name,
             "param_ranges": param_ranges,
             "deadline": deadline,
-            "submissions": {}
+            "submissions": {},
         }
 
-    def submit_experiment(self, task_id: str, student_id: str, params: Dict, results: Dict) -> None:
+    def submit_experiment(
+        self, task_id: str, student_id: str,
+        params: Dict, results: Dict
+    ) -> None:
         if task_id in self.tasks:
             self.tasks[task_id]["submissions"][student_id] = {
                 "params": params,
                 "results": results,
-                "timestamp": pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S")
+                "timestamp": pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S"),
             }
             if student_id not in self.student_data:
                 self.student_data[student_id] = []
@@ -358,22 +464,29 @@ class TeachingManagement:
         if task_id not in self.tasks or student_id not in self.tasks[task_id]["submissions"]:
             return "错误", "任务或学生不存在"
 
-        submission = self.tasks[task_id]["submissions"][student_id]
-        param_ranges = self.tasks[task_id]["param_ranges"]
-
+        task = self.tasks[task_id]
+        submission = task["submissions"][student_id]
         params_valid = True
-        for k in param_ranges:
-            if k in submission["params"]:
-                if not (param_ranges[k][0] <= submission["params"][k] <= param_ranges[k][1]):
+
+        for key, limits in task["param_ranges"].items():
+            if key in submission["params"]:
+                value = submission["params"][key]
+                if not limits[0] <= value <= limits[1]:
                     params_valid = False
                     break
 
-        results_valid = submission["results"]["enrichment_factor"] > 1.0
+        scene_key = task["scene_name"]
+        if scene_key == "li_weathering":
+            # Li 场景不能沿用 Au 的富集系数 > 1 判据。
+            result_value = submission["results"].get("loss_percent", 0.0)
+            results_valid = 0.0 <= result_value <= 100.0
+        else:
+            result_value = submission["results"].get("enrichment_factor", 0.0)
+            results_valid = result_value > 1.0
 
         if params_valid and results_valid:
-            return "通过", "参数设置合理，结果符合预期"
-        else:
-            return "不通过", "参数超出范围或结果不合理"
+            return "通过", "参数设置合理，结果指标满足基本检查条件"
+        return "不通过", "参数超出范围或结果指标不合理"
 
     def export_statistics(self, task_id: str) -> Dict:
         if task_id not in self.tasks:
@@ -381,29 +494,33 @@ class TeachingManagement:
 
         submissions = self.tasks[task_id]["submissions"]
         total_students = len(self.student_data)
-        completion_rate = len(submissions) / total_students if total_students > 0 else 0.0
+        completion_rate = (
+            len(submissions) / total_students if total_students > 0 else 0.0
+        )
         param_adjustments = [len(s["params"]) for s in submissions.values()]
-        avg_param_adjustments = np.mean(param_adjustments) if param_adjustments else 0.0
+        avg_param_adjustments = (
+            float(np.mean(param_adjustments)) if param_adjustments else 0.0
+        )
 
         return {
             "任务ID": task_id,
             "完成率": f"{completion_rate * 100:.1f}%",
             "平均参数调整次数": f"{avg_param_adjustments:.1f}",
-            "提交记录数": len(submissions)
+            "提交记录数": len(submissions),
         }
 
-# ===================== 5. 会话状态初始化（核心修复） =====================
+
+# ===================== 5. 会话状态初始化 =====================
 def init_session_state():
-    """安全初始化所有会话状态，避免未定义错误"""
-    # 初始化核心对象
     if "sim" not in st.session_state:
-        st.session_state.sim = NumericalSimulation(domain_size=(50, 50), dx=1.0, dy=1.0, dt=1.0)
+        st.session_state.sim = NumericalSimulation(
+            domain_size=(50, 50), dx=1.0, dy=1.0, dt=1.0
+        )
     if "scene_manager" not in st.session_state:
         st.session_state.scene_manager = SceneManager()
     if "teaching_manager" not in st.session_state:
-        st.session_state.teaching_manager = TeachingManagement()
-        # 初始化教学任务
-        st.session_state.teaching_manager.create_task(
+        manager = TeachingManagement()
+        manager.create_task(
             task_id="GEOCHEM_TASK_001",
             scene_name="au_hydrothermal",
             param_ranges={
@@ -413,323 +530,402 @@ def init_session_state():
                 "eh": (-200, 400),
                 "sulfur_content": (0.01, 1.0),
                 "chlorine_content": (0.1, 10.0),
-                "time_steps": (100, 20000)
+                "time_steps": (100, 20000),
             },
-            deadline="2024-12-31"
+            deadline="2024-12-31",
         )
-    # 初始化场景和参数（强制赋默认值）
-    if "current_scene" not in st.session_state:
-        st.session_state.current_scene = {}
-    if "sim_results" not in st.session_state:
-        st.session_state.sim_results = {}
-    if "params" not in st.session_state:
-        st.session_state.params = {}
-    if "selected_scene_key" not in st.session_state:
-        st.session_state.selected_scene_key = "au_hydrothermal"
+        st.session_state.teaching_manager = manager
 
-# ===================== 6. 主界面逻辑（全容错修复） =====================
+    defaults = {
+        "current_scene": {},
+        "sim_results": {},
+        "params": {},
+        "selected_scene_key": "au_hydrothermal",
+        "loaded_scene_key": None,
+        "initial_concentration_field": None,
+        "initial_mean_concentration": None,
+    }
+    for key, value in defaults.items():
+        if key not in st.session_state:
+            st.session_state[key] = value
+
+
+# ===================== 6. 主界面逻辑 =====================
 def main():
-    # 优先初始化会话状态
     init_session_state()
 
-    # 页面标题
     st.title("🌍 地球化学元素迁移虚拟仿真平台")
     st.divider()
 
-    # 左侧：场景选择与参数配置
+    scene_options = {
+        "au_hydrothermal": "热液蚀变Au富集",
+        "li_weathering": "风化淋滤Li流失",
+    }
+
     with st.sidebar:
         st.header("🔧 实验配置")
 
-        # 1. 场景选择（绑定会话状态）
-        scene_options = {
-            "au_hydrothermal": "热液蚀变Au富集",
-            "li_weathering": "风化淋滤Li流失"
-        }
-        st.session_state.selected_scene_key = st.selectbox(
+        selected_scene_key = st.selectbox(
             "选择预设场景",
             options=list(scene_options.keys()),
-            format_func=lambda x: scene_options[x],
-            index=list(scene_options.keys()).index(st.session_state.selected_scene_key)
+            format_func=lambda key: scene_options[key],
+            key="selected_scene_key",
         )
-        selected_scene_key = st.session_state.selected_scene_key
 
-        # 2. 加载场景（容错处理）
         if st.button("加载场景", type="primary"):
             try:
-                scene_data = st.session_state.scene_manager.get_scene(selected_scene_key)
+                scene_data = st.session_state.scene_manager.get_scene(
+                    selected_scene_key
+                )
                 if not scene_data:
-                    st.error("场景加载失败，请重试！")
+                    st.error("场景加载失败，请重试。")
                 else:
-                    st.session_state.current_scene = scene_data
-                    # 重置模拟对象
                     sim = st.session_state.sim
                     sim.reset_concentration()
-                    initial_c = scene_data.get("initial_concentration", 0.01)
-                    sim.concentration = np.full(sim.domain_size, initial_c)
-                    # 中心点高浓度
-                    center_x, center_y = sim.domain_size[0] // 2, sim.domain_size[1] // 2
-                    sim.concentration[center_x - 5:center_x + 5, center_y - 5:center_y + 5] = initial_c * 10
-                    sim.dt = scene_data.get("dt", 1.0)
+
+                    initial_c = float(scene_data.get("initial_concentration", 0.01))
+                    sim.concentration = np.full(
+                        sim.domain_size, initial_c, dtype=float
+                    )
+
+                    # 保留原始设定：中心 10×10 网格为背景浓度的 10 倍。
+                    cx, cy = sim.domain_size[0] // 2, sim.domain_size[1] // 2
+                    sim.concentration[cx - 5:cx + 5, cy - 5:cy + 5] = initial_c * 10.0
+
+                    sim.dt = float(scene_data.get("dt", 1.0))
+                    st.session_state.current_scene = scene_data
+                    st.session_state.loaded_scene_key = selected_scene_key
+                    st.session_state.initial_concentration_field = sim.concentration.copy()
+                    st.session_state.initial_mean_concentration = float(
+                        np.mean(sim.concentration)
+                    )
                     st.session_state.sim_results = {}
+                    st.session_state.params = {}
                     st.success(f"成功加载：{scene_data.get('name', '未知场景')}")
-            except Exception as e:
-                st.error(f"加载场景出错：{str(e)}")
+            except Exception as exc:
+                st.error(f"加载场景出错：{exc}")
 
-        st.divider()
-
-        # 3. 参数调整（核心：彻底移除所有直接键读取，全部用get+默认值）
+        loaded_key = st.session_state.loaded_scene_key
         current_scene = st.session_state.current_scene
-        if current_scene:
+
+        if current_scene and loaded_key:
+            if selected_scene_key != loaded_key:
+                st.warning("当前选择与已加载场景不同。请点击“加载场景”后再调整参数或运行模拟。")
+
             st.subheader("⚙️ 参数调整")
+            active_key = loaded_key
+            active_name = scene_options[active_key]
 
-            # 温度（通用参数，容错）
             temp_range = current_scene.get("temperature_range", (0, 1000))
-            default_temp = 300 if selected_scene_key == "au_hydrothermal" else 25
+            default_temp = 300 if active_key == "au_hydrothermal" else 25
             temperature = st.slider(
-                "温度 (℃)",
-                min_value=temp_range[0],
-                max_value=temp_range[1],
-                value=default_temp,
-                step=10
-            )
-            
-            # PH值（Li场景0-12，容错）
-            ph_range = current_scene.get("ph_range", (0.0, 12.0))
-            default_ph = 5.0 if selected_scene_key == "au_hydrothermal" else 7.0
-            ph = st.slider(
-                "pH值",
-                min_value=ph_range[0],
-                max_value=ph_range[1],
-                value=default_ph,
-                step=0.1
+                "温度（℃）", temp_range[0], temp_range[1],
+                min(default_temp, temp_range[1]), step=10,
+                key=f"{active_key}_temperature",
             )
 
-            # 场景专属参数
+            ph_range = current_scene.get("ph_range", (0.0, 12.0))
+            default_ph = 5.0 if active_key == "au_hydrothermal" else 7.0
+            ph = st.slider(
+                "pH值", ph_range[0], ph_range[1],
+                min(default_ph, ph_range[1]), step=0.1,
+                key=f"{active_key}_ph",
+            )
+
             additional_params = {}
-            if selected_scene_key == "au_hydrothermal":
-                # Au场景参数（全容错）
+            if active_key == "au_hydrothermal":
                 pressure_range = current_scene.get("pressure_range", (10, 1000))
                 eh_range = current_scene.get("eh_range", (-200, 400))
                 sulfur_range = current_scene.get("sulfur_content_range", (0.01, 1.0))
                 chlorine_range = current_scene.get("chlorine_content_range", (0.1, 10.0))
-                
-                pressure = st.slider("压力 (MPa)", pressure_range[0], pressure_range[1], 200, 10)
-                eh = st.slider("氧化还原电位 (mV)", eh_range[0], eh_range[1], 100)
-                sulfur_content = st.slider("硫含量 (wt%)", sulfur_range[0], sulfur_range[1], 0.5, 0.01)
-                chlorine_content = st.slider("氯含量 (wt%)", chlorine_range[0], chlorine_range[1], 5.0, 0.1)
-                
+
+                pressure = st.slider(
+                    "压力（MPa）", pressure_range[0], pressure_range[1],
+                    200, step=10, key="au_pressure",
+                )
+                eh = st.slider(
+                    "氧化还原电位（mV）", eh_range[0], eh_range[1],
+                    100, step=10, key="au_eh",
+                )
+                sulfur = st.slider(
+                    "硫含量（wt%）", sulfur_range[0], sulfur_range[1],
+                    0.5, step=0.01, key="au_sulfur",
+                )
+                chlorine = st.slider(
+                    "氯含量（wt%）", chlorine_range[0], chlorine_range[1],
+                    5.0, step=0.1, key="au_chlorine",
+                )
                 additional_params = {
                     "pressure": pressure,
                     "eh": eh,
-                    "sulfur_content": sulfur_content,
-                    "chlorine_content": chlorine_content
+                    "sulfur_content": sulfur,
+                    "chlorine_content": chlorine,
                 }
-            elif selected_scene_key == "li_weathering":
-                # 核心修复：彻底移除["water_mobility_range"]，全部用get+默认值
-                mobility_range = current_scene.get("water_mobility_range", (0.1, 10.0))  # 永远不会KeyError
-                water_mobility = st.slider(
-                    "水的流动性（降水和水流）",
-                    min_value=mobility_range[0],
-                    max_value=mobility_range[1],
-                    value=5.0,
-                    step=0.1,
-                    help="数值越大，Li元素随水流流失速度越快"
+            elif active_key == "li_weathering":
+                mobility_range = current_scene.get(
+                    "water_mobility_range", (0.1, 10.0)
                 )
-                additional_params = {"water_mobility": water_mobility}
+                mobility = st.slider(
+                    "水的流动性（降水和水流）",
+                    mobility_range[0], mobility_range[1],
+                    min(5.0, mobility_range[1]), step=0.1,
+                    help="在当前简化模型中，数值越大，一阶淋滤损失速率越大。",
+                    key="li_water_mobility",
+                )
+                additional_params = {"water_mobility": mobility}
 
-            # 模拟时间步长（容错）
-            default_steps = 5000 if selected_scene_key == "au_hydrothermal" else 5000
             time_steps = st.slider(
-                "模拟时间步长",
+                "模拟时间步数",
                 min_value=100,
                 max_value=20000,
-                value=default_steps,
-                step=100
+                value=5000,
+                step=100,
+                key=f"{active_key}_time_steps",
             )
 
-            # 保存参数
             st.session_state.params = {
                 "temperature": temperature,
                 "ph": ph,
                 "time_steps": time_steps,
-                **additional_params
+                **additional_params,
             }
 
-            # 4. 运行模拟（容错 + 确保Li场景结果完整赋值）
-            if st.button("▶️ 运行模拟"):
+            run_disabled = selected_scene_key != loaded_key
+            if st.button("▶️ 运行模拟", disabled=run_disabled):
                 try:
-                    with st.spinner("正在执行数值模拟..."):
-                        sim = st.session_state.sim
-                        scene = st.session_state.current_scene
-                        params = st.session_state.params
+                    sim = st.session_state.sim
+                    scene = st.session_state.current_scene
+                    params = st.session_state.params
 
-                        # Li场景设置水流动性
-                        if selected_scene_key == "li_weathering" and "water_mobility" in params:
-                            sim.set_water_mobility(params["water_mobility"])
+                    # 每次运行都从加载场景时保存的初始浓度场开始，避免重复运行累积。
+                    initial_field = st.session_state.initial_concentration_field
+                    if initial_field is None:
+                        raise RuntimeError("缺少初始浓度场，请重新加载场景。")
+                    sim.concentration = initial_field.copy()
+                    sim.time = 0.0
+                    sim.dt = float(scene.get("dt", 1.0))
 
-                        # 初始化模拟变量
-                        time_points = []
-                        avg_concentrations = []
-                        solver_type = scene.get("solver_type", "explicit")
-                        solver = sim.explicit_solver if solver_type == "explicit" else sim.implicit_solver
-                        diffusion_coeff = scene.get("diffusion_coeff", 1e-6)
-                        reaction_rate = scene.get("reaction_rate", 1e-4)
+                    if loaded_key == "li_weathering":
+                        sim.set_water_mobility(params["water_mobility"])
 
-                        # 执行模拟（Li场景适配步长，避免无数据）
-                        progress_bar = st.progress(0)
-                        steps = int(params.get("time_steps", 5000))
-                        # 确保至少记录10个数据点，避免时间曲线无数据
-                        record_interval = max(1, steps // 100) if steps > 100 else 1
-                        for step in range(steps):
-                            solver(diffusion_coeff, reaction_rate)
-                            if step % record_interval == 0:
-                                time_points.append(sim.time)
-                                avg_concentrations.append(np.mean(sim.concentration))
-                            progress_bar.progress((step + 1) / steps)
-                        progress_bar.empty()
+                    solver_type = scene.get("solver_type", "explicit")
+                    diffusion_coeff = float(scene.get("diffusion_coeff", 1e-6))
+                    reaction_rate = float(scene.get("reaction_rate", 1e-4))
+                    steps = int(params["time_steps"])
 
-                        # 生成结果（强制确保Li场景结果字段完整）
-                        vis = ResultVisualization(sim)
-                        initial_c = scene.get("initial_concentration", 0.01)
-                        enrichment_factor = vis.calculate_enrichment_factor(initial_c)
+                    # 时间序列从初始状态开始记录。
+                    time_points = [0.0]
+                    avg_concentrations = [
+                        float(np.mean(sim.concentration))
+                    ]
+                    initial_mean = float(st.session_state.initial_mean_concentration)
+                    loss_percentages = [
+                        0.0
+                    ]
 
-                        # 保存结果（补充所有必要字段，避免展示时缺失）
-                        st.session_state.sim_results = {
-                            "enrichment_factor": enrichment_factor,
-                            "simulation_time": sim.time,
-                            "time_points": time_points if time_points else [0.0],  # 兜底空列表
-                            "avg_concentrations": avg_concentrations if avg_concentrations else [initial_c],  # 兜底初始浓度
-                            "water_mobility": params.get("water_mobility", 1.0),
-                            "max_concentration": np.max(sim.concentration),
-                            "min_concentration": np.min(sim.concentration)
-                        }
+                    progress = st.progress(0)
+                    status = st.empty()
+                    record_interval = max(1, steps // 100)
 
-                        st.success("模拟完成！结果已展示在主界面")
-                except Exception as e:
-                    st.error(f"模拟出错：{str(e)}")
-                    # 模拟失败时也赋值基础结果，避免展示板块完全空白
+                    for step in range(steps):
+                        if solver_type == "explicit":
+                            sim.explicit_solver(diffusion_coeff, reaction_rate)
+                        elif solver_type == "implicit":
+                            sim.implicit_solver(
+                                diffusion_coeff,
+                                reaction_rate,
+                                max_iter=20,
+                            )
+                        else:
+                            raise ValueError(f"未知求解器类型：{solver_type}")
+
+                        should_record = (
+                            (step + 1) % record_interval == 0
+                            or step == steps - 1
+                        )
+                        if should_record:
+                            mean_c = float(np.mean(sim.concentration))
+                            time_points.append(float(sim.time))
+                            avg_concentrations.append(mean_c)
+                            if initial_mean > 0:
+                                loss = (initial_mean - mean_c) / initial_mean * 100.0
+                            else:
+                                loss = 0.0
+                            loss_percentages.append(float(loss))
+
+                        if (step + 1) % max(1, steps // 100) == 0 or step == steps - 1:
+                            progress.progress((step + 1) / steps)
+                            status.text(f"已完成 {step + 1:,} / {steps:,} 步")
+
+                    progress.empty()
+                    status.empty()
+
+                    vis = ResultVisualization(sim)
+                    metric_value = vis.calculate_enrichment_factor(
+                        initial_concentration=float(scene["initial_concentration"]),
+                        scene_key=loaded_key,
+                        initial_mean_concentration=initial_mean,
+                    )
+
                     st.session_state.sim_results = {
-                        "enrichment_factor": 0.0,
-                        "simulation_time": 0.0,
-                        "time_points": [0.0],
-                        "avg_concentrations": [0.0],
+                        "scene_key": loaded_key,
+                        "metric_value": metric_value,
+                        # 兼容原有教学提交字段
+                        "enrichment_factor": metric_value if loaded_key == "au_hydrothermal" else 0.0,
+                        "loss_percent": metric_value if loaded_key == "li_weathering" else 0.0,
+                        "simulation_time": float(sim.time),
+                        "time_points": time_points,
+                        "avg_concentrations": avg_concentrations,
+                        "loss_percentages": loss_percentages,
+                        "initial_mean_concentration": initial_mean,
+                        "final_mean_concentration": float(np.mean(sim.concentration)),
                         "water_mobility": params.get("water_mobility", 1.0),
-                        "max_concentration": 0.0,
-                        "min_concentration": 0.0
+                        "max_concentration": float(np.max(sim.concentration)),
+                        "min_concentration": float(np.min(sim.concentration)),
                     }
+                    st.success("模拟完成！结果已更新。")
 
-    # 右侧：结果展示板块（核心优化，确保Li场景正常显示）
+                except Exception as exc:
+                    st.error(f"模拟出错：{exc}")
+
+    # ===================== 结果展示 =====================
     st.header("📊 模拟结果展示")
 
-    # 优化判空逻辑：只要加载了场景就显示基础框架，模拟后显示完整结果
-    if not st.session_state.current_scene:
-        st.info("请先在左侧加载预设场景并运行模拟")
+    loaded_key = st.session_state.loaded_scene_key
+    current_scene = st.session_state.current_scene
+    sim_results = st.session_state.sim_results
+
+    if not current_scene or not loaded_key:
+        st.info("请先在左侧选择并加载预设场景。")
+    elif not sim_results:
+        st.info(
+            f"已加载【{current_scene.get('name', '未知场景')}】场景，"
+            "请调整参数并点击“运行模拟”。"
+        )
+    elif sim_results.get("scene_key") != loaded_key:
+        st.warning("当前结果与已加载场景不一致，请重新运行模拟。")
     else:
-        sim_results = st.session_state.sim_results
-        # 即使无模拟结果，也显示基础信息，避免空白
-        if not sim_results:
-            st.info(f"已加载【{st.session_state.current_scene.get('name', '未知场景')}】场景，请点击左侧「运行模拟」按钮生成结果")
-        else:
-            # 核心指标（适配Li场景的流失系数展示）
-            col1, col2, col3, col4 = st.columns(4)
-            with col1:
-                metric_label = "流失系数" if selected_scene_key == "li_weathering" else "富集系数"
-                st.metric(metric_label, f"{sim_results.get('enrichment_factor', 0):.2f}")
-            with col2:
-                st.metric("总模拟时间", f"{sim_results.get('simulation_time', 0):.0f}")
-            with col3:
-                max_c = sim_results.get("max_concentration", 0.0)
-                st.metric("最高浓度", f"{max_c:.4f} ppm")
-            with col4:
-                # 第1处修改：强制使用当前选中场景的名称（核心修复点）
-                st.metric("场景名称", scene_options[selected_scene_key])
+        is_li = loaded_key == "li_weathering"
 
-            # Li场景额外显示水流动性（强制显示，避免缺失）
-            if selected_scene_key == "li_weathering":
-                st.metric("水的流动性", f"{sim_results.get('water_mobility', 1.0):.1f}")
+        col1, col2, col3, col4 = st.columns(4)
+        with col1:
+            if is_li:
+                st.metric(
+                    "相对浓度降低率",
+                    f"{sim_results.get('loss_percent', 0.0):.2f}%",
+                )
+            else:
+                st.metric(
+                    "Au富集系数",
+                    f"{sim_results.get('enrichment_factor', 0.0):.2f}",
+                )
+        with col2:
+            st.metric("总模拟时间", f"{sim_results.get('simulation_time', 0):.0f}")
+        with col3:
+            st.metric(
+                "最高浓度",
+                f"{sim_results.get('max_concentration', 0.0):.4g} ppm",
+            )
+        with col4:
+            st.metric("场景名称", scene_options[loaded_key])
 
-            st.divider()
+        if is_li:
+            col5, col6, col7 = st.columns(3)
+            with col5:
+                st.metric(
+                    "初始平均浓度",
+                    f"{sim_results.get('initial_mean_concentration', 0.0):.4g} ppm",
+                )
+            with col6:
+                st.metric(
+                    "最终平均浓度",
+                    f"{sim_results.get('final_mean_concentration', 0.0):.4g} ppm",
+                )
+            with col7:
+                st.metric(
+                    "水的流动性",
+                    f"{sim_results.get('water_mobility', 1.0):.1f}",
+                )
+            st.caption(
+                "说明：这里的“相对浓度降低率”是全场平均浓度相对于初始平均浓度的降低比例，"
+                "在当前简化模型中不等同于经质量守恒核算的实际元素输出通量或野外淋失率。"
+            )
 
-            # 图表展示（容错 + 兜底数据，避免Li场景图表报错）
+        st.divider()
+
+        vis = ResultVisualization(st.session_state.sim)
+        tab1, tab2 = st.tabs(["浓度等值线图", "浓度—时间曲线"])
+
+        with tab1:
+            contour_fig = vis.plot_contour(
+                title=f"{scene_options[loaded_key]}：浓度空间分布"
+            )
+            st.pyplot(contour_fig, clear_figure=True)
+            plt.close(contour_fig)
+
+        with tab2:
+            time_fig = vis.plot_time_series(
+                sim_results.get("time_points", []),
+                sim_results.get("avg_concentrations", []),
+                title=f"{scene_options[loaded_key]}：浓度—时间变化",
+                scene_key=loaded_key,
+                loss_percentages=sim_results.get("loss_percentages"),
+            )
+            st.pyplot(time_fig, clear_figure=True)
+            plt.close(time_fig)
+
+        st.divider()
+        st.subheader("💾 数据导出")
+        col_excel, col_vtk = st.columns(2)
+
+        safe_scene_name = scene_options[loaded_key].replace(" ", "_")
+        with col_excel:
             try:
-                vis = ResultVisualization(st.session_state.sim)
-                tab1, tab2 = st.tabs(["浓度等值线图", "浓度-时间曲线"])
-                with tab1:
-                    contour_fig = vis.plot_contour()
-                    st.pyplot(contour_fig)
-                with tab2:
-                    # 兜底数据：避免空列表导致图表报错
-                    time_points = sim_results.get('time_points', [0.0])
-                    avg_concs = sim_results.get('avg_concentrations', [0.0])
-                    time_fig = vis.plot_time_series(time_points, avg_concs)
-                    st.pyplot(time_fig)
-            except Exception as e:
-                st.error(f"图表生成出错：{str(e)}")
-                # 图表生成失败时显示基础提示
-                st.info("图表加载失败，核心模拟数据如下：")
-                st.write(f"- 平均浓度：{np.mean(sim_results.get('avg_concentrations', [0.0])):.4f} ppm")
-                st.write(f"- 模拟总时长：{sim_results.get('simulation_time', 0):.0f}")
+                excel_bytes = vis.export_excel()
+                st.download_button(
+                    label="导出 Excel 数据",
+                    data=excel_bytes,
+                    file_name=f"{safe_scene_name}_浓度数据.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    key=f"excel_btn_{loaded_key}",
+                )
+            except Exception as exc:
+                st.error(f"Excel 导出失败：{exc}")
 
-            st.divider()
+        with col_vtk:
+            try:
+                vtk_text = vis.export_vtk()
+                st.download_button(
+                    label="导出 VTK 数据",
+                    data=vtk_text.encode("utf-8"),
+                    file_name=f"{safe_scene_name}_浓度数据.vtk",
+                    mime="text/plain",
+                    key=f"vtk_btn_{loaded_key}",
+                )
+            except Exception as exc:
+                st.error(f"VTK 导出失败：{exc}")
 
-            # 数据导出（彻底修复Invalid binary data format错误 + 修复文件名）
-            st.subheader("💾 数据导出")
-            col_excel, col_vtk = st.columns(2)
-            
-            with col_excel:
-                try:
-                    vis = ResultVisualization(st.session_state.sim)
-                    excel_bytes = vis.export_excel()  # 返回纯bytes
-                    if excel_bytes:
-                        # 第2处修改：导出文件名使用当前选中场景的名称（核心修复点）
-                        scene_name = scene_options[selected_scene_key].replace(" ", "_")
-                        st.download_button(
-                            label="导出Excel数据",
-                            data=excel_bytes,  # 直接传纯字节数据
-                            file_name=f"{scene_name}_浓度数据.xlsx",
-                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                            key="excel_btn"
-                        )
-                    else:
-                        st.warning("Excel数据生成失败")
-                except Exception as e:
-                    st.error(f"Excel导出出错：{str(e)}")
-            
-            with col_vtk:
-                try:
-                    vis = ResultVisualization(st.session_state.sim)
-                    vtk_str = vis.export_vtk()  # 返回纯字符串
-                    if vtk_str:
-                        # 第2处修改：导出文件名使用当前选中场景的名称（核心修复点）
-                        scene_name = scene_options[selected_scene_key].replace(" ", "_")
-                        st.download_button(
-                            label="导出VTK数据",
-                            data=vtk_str,  # 直接传纯字符串
-                            file_name=f"{scene_name}_浓度数据.vtk",
-                            mime="text/plain",
-                            key="vtk_btn"
-                        )
-                    else:
-                        st.warning("VTK数据生成失败")
-                except Exception as e:
-                    st.error(f"VTK导出出错：{str(e)}")
 
-# ===================== 运行程序（全局容错） =====================
+# ===================== 运行程序 =====================
 if __name__ == "__main__":
-    try:
-        main()
-    except Exception as e:
-        st.error(f"程序运行出错：{str(e)}")
-        # 重置会话状态
-        st.session_state.clear()
-        st.info("已重置会话状态，请刷新页面重新运行")
+    main()
+
 
 # ===================== 底部说明 =====================
 st.markdown("---")
-st.markdown("""
+st.markdown(
+    """
 ### 📝 使用说明
-1.  首先选择预设场景：“热液蚀变Au富集”或者“风化淋滤Li流失”。
-2.  调整参数：温度，压力，PH值等，点击运行模拟。
-3.  观察模拟结果：通过各项参数、浓度等值线图和浓度-时间曲线展示。
-4.  数据导出：「导出Excel/VTK数据」按钮，可导出不同坐标下的浓度数据。
-""")
+
+1. 选择预设场景：“热液蚀变Au富集”或“风化淋滤Li流失”。
+2. 点击“加载场景”，再调整场景参数。
+3. 点击“运行模拟”，观察浓度空间分布及浓度—时间变化。
+4. 可导出 Excel 浓度数据或 VTK 网格数据。
+
+**模型适用范围说明：**
+- Au 场景采用二维显式扩散—一阶反应简化模型。
+- Li 场景采用二维隐式扩散—一阶损失简化模型；水流动性通过经验性损失速率体现。
+- 当前版本没有显式求解地下水对流、孔隙介质弥散、矿物溶解/沉淀动力学及真实开放边界通量。
+  因此，结果适合教学演示简化的浓度场演化，不应直接解释为真实矿床尺度的定量预测。
+"""
+)
